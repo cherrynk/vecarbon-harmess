@@ -1,0 +1,257 @@
+import { useEffect, useRef, useState } from 'react'
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import type { TerminalDataEvent, TerminalExitEvent, TerminalSessionInfo } from '../vite-env'
+import { Icon } from '../icons'
+
+type Info = { cwd: string; fallback: boolean; requested: string }
+
+function themeColors() {
+  const style = getComputedStyle(document.documentElement)
+  const pick = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
+  const dark = document.documentElement.dataset.theme === 'dark'
+  return {
+    background: pick('--surface', dark ? '#1c1f28' : '#ffffff'),
+    foreground: pick('--text', dark ? '#f3f4f8' : '#1b2130'),
+    cursor: pick('--accent', '#5b5cf6'),
+    cursorAccent: pick('--surface', '#ffffff'),
+    selectionBackground: dark ? 'rgba(124, 126, 255, 0.35)' : 'rgba(91, 92, 246, 0.22)',
+  }
+}
+
+export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) {
+  const desktop = Boolean(window.vecarbon?.terminalAttach)
+  const [armed, setArmed] = useState(active)
+  const [info, setInfo] = useState<Info | null>(null)
+  const [exited, setExited] = useState(false)
+  const hostRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
+  const idRef = useRef<number | null>(null)
+  const seenRef = useRef(0)
+  const readyRef = useRef(false)
+  const hintRef = useRef(false)
+  const cwdRef = useRef(cwd)
+  const queueRef = useRef<TerminalDataEvent[]>([])
+  const exitRef = useRef<TerminalExitEvent | null>(null)
+  const activeRef = useRef(active)
+  cwdRef.current = cwd
+  activeRef.current = active
+
+  if (active && !armed) setArmed(true)
+
+  useEffect(() => {
+    if (!armed || !desktop || !hostRef.current) return
+    const api = window.vecarbon
+    if (!api?.terminalAttach) return
+    const host = hostRef.current
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: '"SF Mono", ui-monospace, Menlo, "PingFang SC", monospace',
+      fontSize: 13,
+      lineHeight: 1.2,
+      scrollback: 3000,
+      theme: themeColors(),
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(host)
+    termRef.current = term
+    fitRef.current = fit
+
+    let cancelled = false
+    readyRef.current = false
+    queueRef.current = []
+    exitRef.current = null
+
+    const writeEvent = (event: TerminalDataEvent) => {
+      if (event.id !== idRef.current || event.n <= seenRef.current) return
+      seenRef.current = event.n
+      if (hintRef.current) {
+        hintRef.current = false
+        term.write('\r\x1b[0m\x1b[2K')
+      }
+      term.write(event.data)
+    }
+
+    const adopt = (session: TerminalSessionInfo) => {
+      idRef.current = session.id
+      seenRef.current = session.n
+      term.reset()
+      hintRef.current = session.replay.length === 0 && !session.exited
+      if (session.replay) term.write(session.replay)
+      else if (!session.exited) term.write('\x1b[90m正在连接本机 shell…\x1b[0m')
+      setInfo({ cwd: session.cwd, fallback: session.fallback, requested: session.requested })
+      const pendingExit = exitRef.current
+      exitRef.current = null
+      setExited(session.exited || pendingExit?.id === session.id)
+      readyRef.current = true
+      const pending = queueRef.current.splice(0)
+      for (const event of pending) writeEvent(event)
+      term.scrollToBottom()
+    }
+
+    const dataId = api.onTerminalData((event) => {
+      if (!readyRef.current) {
+        queueRef.current.push(event)
+        return
+      }
+      writeEvent(event)
+    })
+    const exitId = api.onTerminalExit((event) => {
+      if (!readyRef.current || idRef.current == null) {
+        exitRef.current = event
+        return
+      }
+      if (event.id === idRef.current) setExited(true)
+    })
+
+    term.onData((data) => {
+      const id = idRef.current
+      if (id == null) return
+      api.terminalWrite(id, data)
+    })
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown' || !event.metaKey) return true
+      const key = event.key.toLowerCase()
+      if (key === 'c') {
+        if (term.hasSelection()) {
+          void api.clipboardWrite(term.getSelection())
+          term.clearSelection()
+        }
+        return false
+      }
+      if (key === 'v') {
+        void api.clipboardRead().then((text) => {
+          if (!cancelled && text) term.paste(text)
+        })
+        return false
+      }
+      return true
+    })
+
+    let fitted = ''
+    const applySize = () => {
+      if (cancelled || host.offsetWidth < 40 || host.offsetHeight < 40) return
+      const box = `${host.clientWidth}x${host.clientHeight}`
+      if (box === fitted) return
+      fitted = box
+      fit.fit()
+      const id = idRef.current
+      if (id != null) api.terminalResize(id, term.cols, term.rows)
+    }
+
+    const frame = requestAnimationFrame(() => {
+      fit.fit()
+      void api.terminalAttach({ cwd: cwdRef.current, cols: term.cols, rows: term.rows }).then((session) => {
+        if (cancelled) return
+        adopt(session)
+        applySize()
+        if (activeRef.current) term.focus()
+      }).catch(() => {
+        if (cancelled) return
+        term.write('\r\n无法连接本机 shell。\r\n')
+      })
+    })
+
+    const observer = new ResizeObserver(() => applySize())
+    observer.observe(host)
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = themeColors()
+    })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    void document.fonts?.ready.then(() => applySize())
+
+    const onContext = (event: MouseEvent) => {
+      event.preventDefault()
+      void api.clipboardRead().then((text) => {
+        if (!cancelled && text) term.paste(text)
+      })
+    }
+    host.addEventListener('contextmenu', onContext)
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      api.offTerminalData(dataId)
+      api.offTerminalExit(exitId)
+      observer.disconnect()
+      themeObserver.disconnect()
+      host.removeEventListener('contextmenu', onContext)
+      term.dispose()
+      termRef.current = null
+      fitRef.current = null
+      readyRef.current = false
+    }
+  }, [armed, desktop])
+
+  useEffect(() => {
+    if (!active) return
+    const term = termRef.current
+    const fit = fitRef.current
+    if (!term || !fit) return
+    const frame = requestAnimationFrame(() => {
+      const host = hostRef.current
+      if (host && host.offsetWidth > 40) fit.fit()
+      const id = idRef.current
+      if (id != null && host && host.offsetWidth > 40) window.vecarbon?.terminalResize(id, term.cols, term.rows)
+      term.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active])
+
+  const restart = async () => {
+    const term = termRef.current
+    const fit = fitRef.current
+    const api = window.vecarbon
+    if (!term || !fit || !api?.terminalRestart) return
+    readyRef.current = false
+    if (hostRef.current && hostRef.current.offsetWidth > 40) fit.fit()
+    const session = await api.terminalRestart({ cwd: cwdRef.current, cols: term.cols, rows: term.rows })
+    idRef.current = session.id
+    seenRef.current = session.n
+    term.reset()
+    hintRef.current = session.replay.length === 0 && !session.exited
+    if (session.replay) term.write(session.replay)
+    else if (!session.exited) term.write('\x1b[90m正在连接本机 shell…\x1b[0m')
+    setInfo({ cwd: session.cwd, fallback: session.fallback, requested: session.requested })
+    setExited(session.exited)
+    readyRef.current = true
+    const pending = queueRef.current.splice(0)
+    for (const event of pending) {
+      if (event.id !== session.id || event.n <= seenRef.current) continue
+      seenRef.current = event.n
+      if (hintRef.current) {
+        hintRef.current = false
+        term.write('\r\x1b[0m\x1b[2K')
+      }
+      term.write(event.data)
+    }
+    term.focus()
+  }
+
+  if (!desktop) {
+    if (!active) return null
+    return <div className="empty-pane">打开桌面应用后，这里会连上你本机的 shell。</div>
+  }
+  if (!armed) return null
+
+  return (
+    <div className={active ? 'term-wrap' : 'term-wrap off'}>
+      <div className="term-bar">
+        <span className={exited ? 'term-dot idle' : 'term-dot'} />
+        <Icon name="terminal" size={14} />
+        <span className="term-path" title={info?.fallback ? `设置中的目录不存在：${info.requested}` : info?.cwd}>
+          {info?.cwd ?? '正在连接本机 shell…'}
+        </span>
+        {info?.fallback && <span className="term-note">已改用用户目录</span>}
+        <button className={exited ? 'term-restart hot' : 'term-restart'} type="button" onClick={() => void restart()}>
+          <Icon name="refresh" size={13} /> {exited ? '重新连接' : '重新启动'}
+        </button>
+      </div>
+      <div className="term-host" ref={hostRef} />
+    </div>
+  )
+}

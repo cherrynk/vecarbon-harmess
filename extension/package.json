@@ -1,0 +1,33 @@
+{
+  "name": "vecarbon",
+  "displayName": "vecarbon",
+  "description": "把 vecarbon 的任务面板放进编辑器侧栏",
+  "version": "0.1.8",
+  "publisher": "vecarbon",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.cjs",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vecarbon",
+          "title": "vecarbon",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "vecarbon": [
+        {
+          "type": "webview",
+          "id": "vecarbon.chat",
+          "name": "任务"
+        }
+      ]
+    }
+  }
+}
