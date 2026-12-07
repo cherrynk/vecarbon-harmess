@@ -3,15 +3,26 @@ const path = require('path')
 const { disposeTerminals, registerTerminal } = require('./terminal.cjs')
 const { registerProjects } = require('./projects.cjs')
 const { registerFiles } = require('./files.cjs')
+const { registerChat } = require('./chat.cjs')
+const { registerSession } = require('./session.cjs')
+const { registerExtensions } = require('./extensions.cjs')
 
 app.setName('vecarbon harness')
 
 let keepRunning = true
 let quitting = false
 /** @type {BrowserWindow | null} */
-let mainWindow = null
+let primaryWindow = null
+/** @type {Map<string, BrowserWindow>} */
+const projectWindows = new Map()
+let windowOffset = 0
 
-function createWindow() {
+const mac = process.platform === 'darwin'
+const win32 = process.platform === 'win32'
+
+function createWindow(projectId, kind) {
+  const id = String(projectId || '').trim()
+  const start = kind === 'start'
   const win = new BrowserWindow({
     width: 1440,
     height: 960,
@@ -19,22 +30,40 @@ function createWindow() {
     minHeight: 720,
     show: false,
     title: 'vecarbon harness',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 18 },
     backgroundColor: '#F4F5F8',
+    ...(mac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } } : {}),
+    ...(win32 ? {
+      titleBarStyle: 'hidden',
+      autoHideMenuBar: true,
+      titleBarOverlay: { color: '#f7f8fb', symbolColor: '#1b2130', height: 48 },
+    } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
     },
   })
-  mainWindow = win
+  const primary = !primaryWindow || primaryWindow.isDestroyed()
+  if (primary) primaryWindow = win
+  else if (primaryWindow) {
+    const [x, y] = primaryWindow.getPosition()
+    windowOffset = (windowOffset + 32) % 160
+    win.setPosition(x + 32 + windowOffset, y + 32)
+  }
+  if (id && !start) projectWindows.set(id, win)
   win.once('ready-to-show', () => win.show())
   win.on('close', (event) => {
-    if (keepRunning && !quitting) {
+    if (win === primaryWindow && keepRunning && !quitting) {
       event.preventDefault()
       win.hide()
+    }
+  })
+  win.on('closed', () => {
+    if (primaryWindow === win) primaryWindow = null
+    for (const [key, item] of projectWindows) {
+      if (item === win) projectWindows.delete(key)
     }
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -43,15 +72,23 @@ function createWindow() {
   })
 
   if (process.env.ELECTRON_DEV) {
-    win.loadURL('http://127.0.0.1:5173')
+    const url = new URL('http://127.0.0.1:5173/')
+    if (start) url.searchParams.set('start', '1')
+    else if (id) url.searchParams.set('project', id)
+    win.loadURL(url.toString())
   } else {
-    win.loadFile(path.join(__dirname, '../dist/index.html'))
+    const query = start ? { start: '1' } : id ? { project: id } : undefined
+    win.loadFile(path.join(__dirname, '../dist/index.html'), query ? { query } : undefined)
   }
+  return win
 }
 
 registerTerminal(ipcMain)
 registerProjects(ipcMain)
 registerFiles(ipcMain, () => app.getAppPath())
+registerChat(ipcMain)
+registerSession(ipcMain)
+registerExtensions(ipcMain)
 
 ipcMain.handle('clipboard:write', (_event, text) => {
   clipboard.writeText(String(text ?? ''))
@@ -77,8 +114,36 @@ ipcMain.handle('set-keep-running', (_event, value) => {
   keepRunning = Boolean(value)
 })
 
+ipcMain.handle('set-titlebar-overlay', (event, payload) => {
+  if (!win32) return
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (!win || win.isDestroyed()) return
+  const color = /^#[0-9a-fA-F]{6}$/.test(payload?.color) ? payload.color : '#f7f8fb'
+  const symbolColor = /^#[0-9a-fA-F]{6}$/.test(payload?.symbolColor) ? payload.symbolColor : '#1b2130'
+  win.setTitleBarOverlay({ color, symbolColor, height: 48 })
+})
+
+ipcMain.handle('open-start-window', () => {
+  createWindow('', 'start')
+  return true
+})
+
+ipcMain.handle('open-project-window', (_event, projectId) => {
+  const id = String(projectId || '').trim()
+  if (!id || id.length > 200) return false
+  const existing = projectWindows.get(id)
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    return true
+  }
+  createWindow(id)
+  return true
+})
+
 app.whenReady().then(() => {
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
+  if (mac) Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
       label: app.name,
       submenu: [
@@ -94,9 +159,10 @@ app.whenReady().then(() => {
     { role: 'editMenu' },
     { role: 'windowMenu' },
   ]))
+  else Menu.setApplicationMenu(null)
   createWindow()
   app.on('activate', () => {
-    if (mainWindow) mainWindow.show()
+    if (primaryWindow && !primaryWindow.isDestroyed()) primaryWindow.show()
     else createWindow()
   })
 })

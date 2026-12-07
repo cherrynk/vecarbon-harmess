@@ -1,5 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+try {
+  document.documentElement.dataset.desktop = '1'
+  document.documentElement.dataset.platform = process.platform
+} catch {
+  // the page sets the same attributes when the bridge is ready
+}
+
 const dataSubs = new Map()
 const exitSubs = new Map()
 let subSeq = 1
@@ -23,12 +30,33 @@ contextBridge.exposeInMainWorld('vecarbon', {
   isDesktop: true,
   platform: process.platform,
   pickDirectory: () => ipcRenderer.invoke('pick-directory'),
+  openProjectWindow: (projectId) => ipcRenderer.invoke('open-project-window', projectId),
+  openStartWindow: () => ipcRenderer.invoke('open-start-window'),
   createDirectory: (parent, name) => ipcRenderer.invoke('create-directory', parent, name),
   cloneRepository: (url, parent) => ipcRenderer.invoke('clone-repository', url, parent),
   appRoot: () => ipcRenderer.invoke('app-root'),
   listDirectory: (root, dir) => ipcRenderer.invoke('list-directory', root, dir),
+  gitChanges: (root) => ipcRenderer.invoke('git-changes', root),
   readFile: (root, file) => ipcRenderer.invoke('read-file', root, file),
   writeFile: (root, file, content) => ipcRenderer.invoke('write-file', root, file, content),
+  completeChat: (payload) => ipcRenderer.invoke('complete-chat', payload),
+  probeProvider: (payload) => ipcRenderer.invoke('probe-provider', payload),
+  sessionMemory: (id, messages, query) => ipcRenderer.invoke('session-memory', id, messages, query),
+  sessionAppend: (id, event) => ipcRenderer.invoke('session-append', id, event),
+  extensionsList: () => ipcRenderer.invoke('extensions-list'),
+  extensionsSearch: (query) => ipcRenderer.invoke('extensions-search', query),
+  extensionsInstall: (publisher, name, workspace) => ipcRenderer.invoke('extensions-install', publisher, name, workspace),
+  extensionsInstallBundled: (workspace) => ipcRenderer.invoke('extensions-install-bundled', workspace),
+  extensionsInstallVsix: () => ipcRenderer.invoke('extensions-install-vsix'),
+  extensionsRemove: (id, workspace) => ipcRenderer.invoke('extensions-remove', id, workspace),
+  extensionsEnable: (id, enabled, workspace) => ipcRenderer.invoke('extensions-enable', id, enabled, workspace),
+  extensionsSync: (workspace) => ipcRenderer.invoke('extensions-sync', workspace),
+  extensionsDecorations: (paths) => ipcRenderer.invoke('extensions-decorations', paths),
+  extensionsResolve: (viewId) => ipcRenderer.invoke('extensions-resolve', viewId),
+  extensionsTree: (viewId, elementId) => ipcRenderer.invoke('extensions-tree', viewId, elementId),
+  extensionsMessage: (viewId, message) => ipcRenderer.invoke('extensions-message', viewId, message),
+  onExtensionEvent: (callback) => subscribe('extension-event', dataSubs, callback),
+  offExtensionEvent: (id) => unsubscribe('extension-event', dataSubs, id),
   setOpenAtLogin: (open) => ipcRenderer.invoke('set-open-at-login', open),
   setKeepRunning: (value) => ipcRenderer.invoke('set-keep-running', value),
   terminalAttach: (opts) => ipcRenderer.invoke('terminal:attach', opts),
@@ -41,4 +69,5 @@ contextBridge.exposeInMainWorld('vecarbon', {
   offTerminalExit: (id) => unsubscribe('terminal:exit', exitSubs, id),
   clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
   clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
+  setTitleBarOverlay: (payload) => ipcRenderer.invoke('set-titlebar-overlay', payload),
 })

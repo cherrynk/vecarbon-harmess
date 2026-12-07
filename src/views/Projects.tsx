@@ -66,11 +66,11 @@ export function Projects() {
       </div>
       <div className={list ? 'grid list' : 'grid'}>
         {visible.map((project) => (
-          <article className="project" key={project.id}>
+          <article className="project" key={project.id} onClick={() => store.openProject(project.id)}>
             <header>
               <Icon name="folder" size={16} />
               <b>{project.name}</b>
-              <button className="icon-btn" style={{ marginLeft: 'auto' }} type="button" aria-label="更多" onClick={() => store.notify(`已定位 ${project.name}`)}><Icon name="more" /></button>
+              <button className="icon-btn" style={{ marginLeft: 'auto' }} type="button" aria-label="更多" onClick={(event) => { event.stopPropagation(); store.notify(`已定位 ${project.name}`) }}><Icon name="more" /></button>
             </header>
             <p>{project.desc}</p>
             <div className="tags">

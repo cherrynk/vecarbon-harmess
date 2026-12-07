@@ -1,15 +1,21 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import type { Task } from './data'
 import { Icon } from './icons'
 import { StoreProvider, useStore } from './store'
+import { ChatDock } from './views/ChatDock'
+import { FileEditor } from './views/CodePane'
 import { Explorer } from './views/Explorer'
 import { Home } from './views/Home'
+import { ProjectView } from './views/ProjectView'
 import { Projects } from './views/Projects'
 import { Settings } from './views/Settings'
 import { Splash } from './views/Splash'
+import { commandLabel } from './platform'
 import { NewTask } from './views/NewTask'
+import { StartView } from './views/StartView'
 import { TaskView } from './views/TaskView'
-
-const CodeEditor = lazy(() => import('./views/CodeEditor').then((mod) => ({ default: mod.CodeEditor })))
+import { ExtensionPane, ExtensionScreen } from './views/Extensions'
+import { extensionsApi } from './extensions'
 
 export function App() {
   return (
@@ -21,7 +27,24 @@ export function App() {
 
 function Shell() {
   const store = useStore()
+  const storeRef = useRef(store)
+  storeRef.current = store
   const splash = store.route.name === 'splash'
+  const start = store.route.name === 'start'
+  const bare = splash || start
+  const filePage = Boolean(store.editor) && (store.route.name === 'home' || store.route.name === 'projects')
+
+  useEffect(() => extensionsApi.subscribe((event) => {
+    if (event.t === 'message' && event.text) storeRef.current.notify(event.text)
+    if (event.t === 'open' && event.path) {
+      storeRef.current.openEditor({
+        root: event.root || event.path,
+        path: event.path,
+        untitled: Boolean(event.untitled),
+        content: event.content || '',
+      })
+    }
+  }), [])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -68,9 +91,13 @@ function Shell() {
       <header className="titlebar">
         <span className="lights" aria-hidden><i /><i /><i /></span>
         <h1>vecarbon harness</h1>
-        <div className="no-drag" style={{ position: 'relative' }}>
+        <div className="no-drag title-actions">
+          <button className="btn" type="button" onClick={() => store.openStartWindow()}>
+            <Icon name="plus" size={14} /> 新窗口
+          </button>
+          <div className="workspace-wrap">
           <button className="workspace" type="button" onClick={() => store.setWorkspacesOpen(!store.workspacesOpen)}>
-            {store.workspace} <Icon name="chevron" size={14} />
+            <span className="workspace-name">{store.workspace}</span> <Icon name="chevron" size={14} />
           </button>
           {store.workspacesOpen && (
             <div className="menu">
@@ -81,23 +108,25 @@ function Shell() {
               ))}
             </div>
           )}
+          </div>
         </div>
       </header>
-      <div className={splash ? 'body plain' : store.sidebar ? 'body' : 'body collapsed'}>
-        {!splash && store.sidebar && <Sidebar />}
-        <main className={store.editor ? 'main clip' : 'main'}>
-          {store.editor ? (
-            <EditorBoundary key={store.editor.path}>
-              <Suspense fallback={<p className="tree-note">正在打开编辑器…</p>}>
-                <CodeEditor />
-              </Suspense>
-            </EditorBoundary>
+      <div className={bare ? 'body plain' : !store.sidebar ? 'body collapsed' : store.route.name === 'settings' ? 'body rail' : 'body'}>
+        {!bare && store.sidebar && <Sidebar />}
+        <main className={filePage || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}>
+          {filePage ? (
+            <div className="file-split">
+              <FileEditor />
+              <ChatDock />
+            </div>
           ) : (
             <>
               {store.route.name === 'splash' && <Splash onDone={() => store.go({ name: 'home' })} />}
               {store.route.name === 'home' && <Home />}
               {store.route.name === 'task' && <TaskView id={store.route.id} />}
+              {store.route.name === 'project' && <ProjectView id={store.route.id} />}
               {store.route.name === 'projects' && <Projects />}
+              {store.route.name === 'start' && <StartView />}
               {store.route.name === 'settings' && <Settings tab={store.route.tab} />}
             </>
           )}
@@ -111,6 +140,7 @@ function Shell() {
         {!splash && <span>本地沙箱</span>}
         <span className="grow"><span>UTF-8</span><span>v0.1.8</span></span>
       </footer>
+      <ExtensionScreen />
       {store.searchOpen && <Search />}
       {store.newTaskOpen && <NewTask />}
       {store.toast && <div className="toast" role="status">{store.toast}</div>}
@@ -118,44 +148,66 @@ function Shell() {
   )
 }
 
-class EditorBoundary extends Component<{ children: ReactNode }, { error: string }> {
-  state = { error: '' }
-  static getDerivedStateFromError(error: Error) {
-    return { error: error.message || '编辑器没有打开' }
-  }
-  render() {
-    if (this.state.error) return <p className="tree-note">编辑器没有打开。</p>
-    return this.props.children
-  }
-}
-
 function Sidebar() {
   const store = useStore()
+  const settingsOpen = store.route.name === 'settings'
+  const leaveSettings = (view: 'explorer' | 'tasks') => {
+    store.setSideView(view)
+    if (settingsOpen) store.go({ name: 'home' })
+  }
   return (
-    <aside className="sidebar">
+    <aside className={settingsOpen ? 'sidebar rail' : 'sidebar'}>
       <nav className="activity" aria-label="侧栏">
-        <button className={store.sideView === 'explorer' ? 'on' : ''} type="button" aria-label="资源管理器" onClick={() => store.setSideView('explorer')}>
+        <button className={!settingsOpen && store.sideView === 'explorer' ? 'on' : ''} type="button" aria-label="资源管理器" onClick={() => leaveSettings('explorer')}>
           <Icon name="file" size={18} />
         </button>
-        <button className={store.sideView === 'tasks' ? 'on' : ''} type="button" aria-label="任务" onClick={() => store.setSideView('tasks')}>
+        <button className={!settingsOpen && store.sideView === 'tasks' ? 'on' : ''} type="button" aria-label="任务" onClick={() => leaveSettings('tasks')}>
           <Icon name="message" size={18} />
         </button>
-        <button className={store.route.name === 'settings' ? 'bottom on' : 'bottom'} type="button" aria-label="设置" onClick={() => store.go({ name: 'settings', tab: 'general' })}>
+        <button className={store.sideView === 'extensions' ? 'on' : ''} type="button" aria-label="扩展" onClick={() => { store.setSideView('extensions'); store.go({ name: 'settings', tab: 'extensions' }) }}>
+          <Icon name="plug" size={18} />
+        </button>
+        <button className={settingsOpen ? 'bottom on' : 'bottom'} type="button" aria-label="设置" onClick={() => store.go({ name: 'settings', tab: 'general' })}>
           <Icon name="settings" size={18} />
         </button>
       </nav>
-      <div className="side-pane">
-        {store.sideView === 'explorer' ? <Explorer /> : <TaskList />}
-      </div>
+      {!settingsOpen && (
+        <div className="side-pane">
+          {store.sideView === 'explorer' ? <Explorer /> : store.sideView === 'extensions' ? <ExtensionPane /> : <TaskList />}
+        </div>
+      )}
     </aside>
   )
 }
 
+function dayTitle(stamp: number) {
+  if (!stamp) return '更早'
+  const date = new Date(stamp)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const day = new Date(date)
+  day.setHours(0, 0, 0, 0)
+  const diff = Math.round((today.getTime() - day.getTime()) / 86_400_000)
+  if (diff <= 0) return '今天'
+  if (diff === 1) return '昨天'
+  return `${date.getMonth() + 1}月${date.getDate()}日`
+}
+
 function TaskList() {
   const store = useStore()
-  const today = store.tasks.filter((task) => task.group === 'today')
-  const yesterday = store.tasks.filter((task) => task.group === 'yesterday')
   const current = store.route.name === 'task' ? store.route.id : ''
+  const groups = useMemo(() => {
+    const buckets = new Map<string, { title: string; order: number; tasks: Task[] }>()
+    const sorted = [...store.tasks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    for (const task of sorted) {
+      const title = dayTitle(task.createdAt)
+      const order = title === '今天' ? 0 : title === '昨天' ? 1 : task.createdAt ? 2 : 3
+      const bucket = buckets.get(title) ?? { title, order, tasks: [] }
+      bucket.tasks.push(task)
+      buckets.set(title, bucket)
+    }
+    return [...buckets.values()].sort((a, b) => a.order - b.order || b.tasks[0].createdAt - a.tasks[0].createdAt)
+  }, [store.tasks])
   return (
     <>
       <div className="brand">
@@ -164,10 +216,10 @@ function TaskList() {
       </div>
       <button className="btn primary wide" type="button" onClick={() => store.setNewTaskOpen(true)}>
         <span className="left"><Icon name="plus" size={16} /> 新建任务</span>
-        <kbd className="kbd">⌘ N</kbd>
+        <kbd className="kbd">{commandLabel()} N</kbd>
       </button>
       <button className="nav-item" type="button" onClick={() => store.setSearchOpen(true)}>
-        <Icon name="search" size={16} /> <span>搜索任务</span> <kbd className="kbd">⌘ K</kbd>
+        <Icon name="search" size={16} /> <span>搜索任务</span> <kbd className="kbd">{commandLabel()} K</kbd>
       </button>
       <button className={store.route.name === 'home' ? 'nav-item on' : 'nav-item'} type="button" onClick={() => store.go({ name: 'home' })}>
         <Icon name="layout" size={16} /> <span>工作台</span>
@@ -176,15 +228,15 @@ function TaskList() {
         <Icon name="folder" size={16} /> <span>项目</span>
       </button>
       <div className="section">最近任务 <button className="icon-btn" type="button" aria-label="新建任务" onClick={() => store.setNewTaskOpen(true)}><Icon name="plus" size={14} /></button></div>
-      {today.map((task) => <TaskButton key={task.id} id={task.id} title={task.title} project={task.project} on={current === task.id} />)}
-      <div className="section">昨天</div>
-      {yesterday.map((task) => <TaskButton key={task.id} id={task.id} title={task.title} project={task.project} on={current === task.id} />)}
-      <div className="trust">
-        <Icon name="check" size={16} />
-        <div><b>本地优先，安全可控</b><p>文件与执行环境保留在本机</p></div>
-      </div>
+      {groups.length === 0 && <p className="side-empty">还没有任务</p>}
+      {groups.map((group) => (
+        <Fragment key={group.title}>
+          {(groups.length > 1 || group.title !== '今天') && <div className="section">{group.title}</div>}
+          {group.tasks.map((task) => <TaskButton key={task.id} id={task.id} title={task.title} project={task.project} on={current === task.id} />)}
+        </Fragment>
+      ))}
       <button className={store.route.name === 'settings' ? 'nav-item settings-link on' : 'nav-item settings-link'} type="button" onClick={() => store.go({ name: 'settings', tab: 'general' })}>
-        <Icon name="settings" size={16} /> <span>设置与偏好</span> <kbd className="kbd">⌘ ,</kbd>
+        <Icon name="settings" size={16} /> <span>设置与偏好</span> <kbd className="kbd">{commandLabel()} ,</kbd>
       </button>
     </>
   )
@@ -223,7 +275,7 @@ function Search() {
           </button>
         ))}
         {hits.projects.map((project) => (
-          <button key={project.id} className="search-hit" type="button" onClick={() => { store.go({ name: 'projects' }); store.setSearchOpen(false) }}>
+          <button key={project.id} className="search-hit" type="button" onClick={() => { store.openProject(project.id); store.setSearchOpen(false) }}>
             {project.name}<small>{project.desc}</small>
           </button>
         ))}

@@ -20,6 +20,56 @@ export type TerminalAttachOptions = { cwd?: string; cols?: number; rows?: number
 
 export type DirEntry = { name: string; path: string; kind: 'file' | 'dir' }
 
+export type ExtensionView = { id: string; name: string; type: 'webview' | 'tree'; container: string }
+
+export type InstalledExtension = {
+  id: string
+  name: string
+  publisher: string
+  description: string
+  version: string
+  enabled: boolean
+  running: boolean
+  error: string
+  views: ExtensionView[]
+}
+
+export type GalleryExtension = {
+  id: string
+  name: string
+  publisher: string
+  description: string
+  version: string
+  installs: number
+  icon: string
+}
+
+export type ExtensionListResult = { ok: boolean; extensions?: InstalledExtension[]; bundled?: boolean; error?: string }
+
+export type ExtensionTreeItem = { id: string; label: string; description: string; collapsible: boolean; path: string }
+
+export type ExtensionAction = { command: string; title: string }
+
+export type ExtensionEvent = {
+  t: string
+  text?: string
+  path?: string
+  root?: string
+  untitled?: boolean
+  content?: string
+  viewId?: string
+  title?: string
+  html?: string
+  message?: unknown
+  views?: { id: string; actions: ExtensionAction[] }[]
+}
+
+export type GitKind = 'added' | 'modified' | 'deleted' | 'conflict'
+
+export type GitEntry = { path: string; kind: GitKind; label: string; directory?: boolean }
+
+export type GitChangesResult = { ok: boolean; root?: string; entries?: GitEntry[]; error?: string }
+
 export type ListResult = {
   ok: boolean
   missing?: boolean
@@ -36,6 +86,7 @@ export type FileResult = {
   binary?: boolean
   path?: string
   content?: string
+  image?: string
   error?: string
 }
 
@@ -45,12 +96,33 @@ declare global {
       isDesktop: true
       platform: string
       pickDirectory: () => Promise<string | null>
+      openProjectWindow: (projectId: string) => Promise<boolean>
+      openStartWindow: () => Promise<boolean>
       createDirectory: (parent: string, name: string) => Promise<{ ok: boolean; path?: string; name?: string; error?: string }>
       cloneRepository: (url: string, parent: string) => Promise<{ ok: boolean; path?: string; name?: string; error?: string }>
       appRoot: () => Promise<string>
       listDirectory: (root: string, dir?: string) => Promise<ListResult>
+      gitChanges: (root: string) => Promise<GitChangesResult>
       readFile: (root: string, file: string) => Promise<FileResult>
       writeFile: (root: string, file: string, content: string) => Promise<FileResult>
+      completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string }[] }) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string }>
+      probeProvider: (payload: { base: string; secret: string; local?: boolean }) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
+      sessionMemory: (id: string, messages: { role: 'user' | 'assistant'; text: string }[], query?: string) => Promise<{ ok: boolean; memory?: string; hits?: number; compress?: { source: string; upto: number } | null; error?: string }>
+      sessionAppend: (id: string, event: { t: 'user' | 'assistant' | 'summary'; text: string; file?: string; wrote?: boolean; upto?: number }) => Promise<{ ok: boolean; error?: string }>
+      extensionsList: () => Promise<ExtensionListResult>
+      extensionsSearch: (query: string) => Promise<{ ok: boolean; results?: GalleryExtension[]; error?: string }>
+      extensionsInstall: (publisher: string, name: string, workspace?: string) => Promise<ExtensionListResult>
+      extensionsInstallBundled: (workspace?: string) => Promise<ExtensionListResult>
+      extensionsInstallVsix: () => Promise<ExtensionListResult>
+      extensionsRemove: (id: string, workspace?: string) => Promise<ExtensionListResult>
+      extensionsEnable: (id: string, enabled: boolean, workspace?: string) => Promise<ExtensionListResult>
+      extensionsSync: (workspace: string) => Promise<ExtensionListResult>
+      extensionsDecorations: (paths: string[]) => Promise<{ ok: boolean; marks?: { path: string; badge: string; tooltip: string; color: string }[]; error?: string }>
+      extensionsResolve: (viewId: string) => Promise<{ ok: boolean; html?: string; url?: string; error?: string }>
+      extensionsTree: (viewId: string, elementId?: string) => Promise<{ ok: boolean; items?: ExtensionTreeItem[]; error?: string }>
+      extensionsMessage: (viewId: string, message: unknown) => Promise<{ ok: boolean }>
+      onExtensionEvent: (callback: (event: ExtensionEvent) => void) => number
+      offExtensionEvent: (id: number) => void
       setOpenAtLogin: (open: boolean) => Promise<boolean>
       setKeepRunning: (value: boolean) => Promise<void>
       terminalAttach: (opts: TerminalAttachOptions) => Promise<TerminalSessionInfo>
@@ -63,6 +135,7 @@ declare global {
       offTerminalExit: (id: number) => void
       clipboardWrite: (text: string) => Promise<void>
       clipboardRead: () => Promise<string>
+      setTitleBarOverlay?: (payload: { color: string; symbolColor: string }) => Promise<void>
     }
   }
 }

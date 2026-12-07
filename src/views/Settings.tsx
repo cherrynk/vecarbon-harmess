@@ -1,42 +1,49 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { changelog, resources, shortcuts, type SettingsTab } from '../data'
-import type { IconName } from '../icons'
-import { Icon } from '../icons'
+import { ExtensionsSettings } from './Extensions'
+import { runtimeLabel, shortcutPlatformFromHost } from '../platform'
+import { Icon, type IconName } from '../icons'
 import { useStore } from '../store'
 import { Keys, Modal, Toggle } from '../ui'
 
-const nav: { id: SettingsTab; label: string; icon: IconName }[] = [
+const pages: Record<SettingsTab, () => ReactNode> = {
+  general: General,
+  models: Models,
+  mcp: Mcp,
+  skills: Skills,
+  extensions: ExtensionsSettings,
+  privacy: Privacy,
+  shortcuts: Shortcuts,
+  about: About,
+}
+
+const menu: { id: SettingsTab; label: string; icon: IconName }[] = [
   { id: 'general', label: '通用', icon: 'settings' },
-  { id: 'models', label: '模型与服务', icon: 'bolt' },
-  { id: 'mcp', label: 'MCP 连接', icon: 'plug' },
-  { id: 'skills', label: '技能与工具', icon: 'code' },
-  { id: 'privacy', label: '隐私与安全', icon: 'shield' },
-  { id: 'shortcuts', label: '快捷键', icon: 'layout' },
-  { id: 'about', label: '关于 vecarbon', icon: 'bolt' },
+  { id: 'models', label: '模型', icon: 'bolt' },
+  { id: 'mcp', label: 'MCP', icon: 'box' },
+  { id: 'skills', label: '技能', icon: 'book' },
+  { id: 'extensions', label: '扩展', icon: 'plug' },
+  { id: 'privacy', label: '隐私', icon: 'shield' },
+  { id: 'shortcuts', label: '快捷键', icon: 'code' },
+  { id: 'about', label: '关于', icon: 'globe' },
 ]
 
 export function Settings({ tab }: { tab: SettingsTab }) {
   const store = useStore()
-  const current = nav.find((item) => item.id === tab) ?? nav[0]
+  const Page = pages[tab] ?? General
   return (
     <div className="settings">
       <aside className="set-nav">
-        <p className="crumb">设置 / <b>{current.label}</b></p>
-        <p className="set-label">应用设置</p>
-        {nav.map((item) => (
-          <button key={item.id} className={item.id === tab ? 'set-link on' : 'set-link'} type="button" onClick={() => store.go({ name: 'settings', tab: item.id })}>
+        <p className="crumb">设置</p>
+        <p className="set-label">偏好</p>
+        {menu.map((item) => (
+          <button key={item.id} className={tab === item.id ? 'set-link on' : 'set-link'} type="button" onClick={() => store.go({ name: 'settings', tab: item.id })}>
             <Icon name={item.icon} size={15} /> {item.label}
           </button>
         ))}
       </aside>
       <div className="set-body">
-        {tab === 'general' && <General />}
-        {tab === 'models' && <Models />}
-        {tab === 'mcp' && <Mcp />}
-        {tab === 'skills' && <Skills />}
-        {tab === 'privacy' && <Privacy />}
-        {tab === 'shortcuts' && <Shortcuts />}
-        {tab === 'about' && <About />}
+        <Page />
       </div>
     </div>
   )
@@ -108,6 +115,16 @@ function General() {
 function Models() {
   const store = useStore()
   const current = store.providers.find((item) => item.id === store.settings.providerId) ?? store.providers[0]
+  const [pending, setPending] = useState(false)
+  const [probe, setProbe] = useState<{ id: string; ok: boolean; ms?: number; count?: number; error?: string } | null>(null)
+  const models = current.models?.length ? current.models : [current.model, 'DeepSeek V3', 'DeepSeek R1', 'llama3.1']
+  const options = [...models, store.settings.defaultModel].filter((value, index, list) => value && list.indexOf(value) === index)
+  const test = async () => {
+    setPending(true)
+    const result = await store.testProvider(current.id)
+    setProbe({ id: current.id, ok: result.ok, ms: result.ms, count: result.models?.length, error: result.error })
+    setPending(false)
+  }
   return (
     <>
       <h2>模型与服务</h2>
@@ -147,7 +164,7 @@ function Models() {
           </label>
           <label className="field">默认模型
             <select value={store.settings.defaultModel} onChange={(event) => store.patch({ defaultModel: event.target.value })}>
-              {[current.model, 'DeepSeek V3', 'DeepSeek R1', 'llama3.1'].filter((value, index, list) => list.indexOf(value) === index).map((model) => <option key={model}>{model}</option>)}
+              {options.map((model) => <option key={model}>{model}</option>)}
             </select>
             <p className="help">新任务将使用此模型。你也可以在对话中临时切换。</p>
           </label>
@@ -155,9 +172,10 @@ function Models() {
             <div><b>启用流式输出</b><p>实时呈现模型的生成过程</p></div>
             <Toggle label="启用流式输出" on={store.settings.stream} onClick={() => store.patch({ stream: !store.settings.stream })} />
           </div>
-          {current.connected && <div className="success"><Icon name="check" size={15} /> 连接成功　网络耗时 102 ms · 模型列表已更新</div>}
+          {probe?.id === current.id && probe.ok && <div className="success"><Icon name="check" size={15} /> 连接成功　网络耗时 {probe.ms ?? 0} ms · 已读到 {probe.count ?? 0} 个模型</div>}
+          {probe?.id === current.id && !probe.ok && <div className="failure"><Icon name="x" size={15} /> {probe.error || '没有连上。'}</div>}
           <div className="actions">
-            <button className="btn" type="button" onClick={() => store.testProvider(current.id)}>测试连接</button>
+            <button className="btn" type="button" disabled={pending} onClick={() => void test()}>{pending ? '正在测试…' : '测试连接'}</button>
             <button className="btn primary" type="button" onClick={() => store.notify('服务设置已保存')}>保存设置</button>
           </div>
         </section>
@@ -231,53 +249,69 @@ function Mcp() {
   )
 }
 
+function skillSource(source: 'app' | 'workspace' | 'local') {
+  if (source === 'workspace') return '当前项目'
+  if (source === 'local') return '已导入'
+  return '应用自带'
+}
+
 function Skills() {
   const store = useStore()
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
+  const [body, setBody] = useState('')
   const enabled = store.skills.filter((skill) => skill.on).length
   const visible = useMemo(() => store.skills.filter((skill) => {
     if (store.settings.skillTab === 'on' && !skill.on) return false
-    if (store.settings.skillTab === 'local' && !skill.local) return false
-    const text = `${skill.name} ${skill.desc} ${skill.tags}`.toLowerCase()
+    if (store.settings.skillTab === 'local' && skill.source === 'app') return false
+    const text = `${skill.name} ${skill.handle} ${skill.desc} ${skill.tags}`.toLowerCase()
     return text.includes(store.settings.skillQuery.toLowerCase())
   }), [store.skills, store.settings.skillTab, store.settings.skillQuery])
 
   return (
     <>
-      <div className="row-between">
-        <div><h2>技能与工具</h2><p className="lede">为 Agent 装备专长，并控制它可以使用的工具。</p></div>
+      <div className="skill-head">
+        <div><h2>技能与工具</h2><p className="lede">启用后，在对话里输入 @ 选择技能。选中的做法会和这句话一起发给模型。</p></div>
         <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus" size={14} /> 导入技能</button>
       </div>
-      <div className="row-between">
+      <div className="skill-toolbar">
         <div className="tabs">
           <button type="button" className={store.settings.skillTab === 'on' ? 'on' : ''} onClick={() => store.patch({ skillTab: 'on' })}>已启用 {enabled}</button>
           <button type="button" className={store.settings.skillTab === 'all' ? 'on' : ''} onClick={() => store.patch({ skillTab: 'all' })}>全部技能 {store.skills.length}</button>
-          <button type="button" className={store.settings.skillTab === 'local' ? 'on' : ''} onClick={() => store.patch({ skillTab: 'local' })}>本地导入</button>
+          <button type="button" className={store.settings.skillTab === 'local' ? 'on' : ''} onClick={() => store.patch({ skillTab: 'local' })}>本机 {store.skills.filter((skill) => skill.source !== 'app').length}</button>
         </div>
-        <label className="searchline" style={{ flex: '0 0 220px' }}>
+        <label className="searchline">
           <Icon name="search" size={14} />
-          <input value={store.settings.skillQuery} placeholder="搜索" aria-label="搜索技能" onChange={(event) => store.patch({ skillQuery: event.target.value })} />
+          <input value={store.settings.skillQuery} placeholder="搜索技能" aria-label="搜索技能" onChange={(event) => store.patch({ skillQuery: event.target.value })} />
         </label>
       </div>
       <div className="skill-grid">
         {visible.map((skill) => (
-          <article className="skill" key={skill.id}>
+          <article className={skill.on ? 'skill' : 'skill off'} key={skill.id}>
             <header>
-              <span className="ico" style={{ display: 'grid' }}><Icon name={skill.icon} size={16} /></span>
-              <b>{skill.name}</b>
-              <span style={{ marginLeft: 'auto' }}><Toggle label={skill.name} on={skill.on} onClick={() => store.toggleSkill(skill.id)} /></span>
+              <span className="ico"><Icon name={skill.icon} size={16} /></span>
+              <div className="skill-title">
+                <b>{skill.name}</b>
+                <code>@{skill.handle}</code>
+              </div>
+              <Toggle label={skill.name} on={skill.on} onClick={() => store.toggleSkill(skill.id)} />
             </header>
             <p>{skill.desc}</p>
-            <footer><span>{skill.tags}</span><span className="tag">内置</span></footer>
+            <footer>
+              <span>{skill.tags}</span>
+              <span className="skill-meta">
+                <span className="tag">{skillSource(skill.source)}</span>
+                {skill.source === 'local' && <button type="button" onClick={() => store.removeSkill(skill.id)}>移除</button>}
+              </span>
+            </footer>
           </article>
         ))}
       </div>
-      {visible.length === 0 && <p className="lede">这一栏还没有技能。可以从本机导入。</p>}
-      <div className="row-between" style={{ marginTop: 22 }}>
-        <h3 style={{ fontSize: 15 }}>内置工具权限</h3>
-        <span className="muted">更精细地控制 Agent 的执行边界</span>
+      {visible.length === 0 && <p className="tree-note">这一栏还没有技能。可以导入一份，写清要模型怎么做。</p>}
+      <div className="skill-section">
+        <h3>工具权限</h3>
+        <span>这些开关决定模型能不能使用对应能力</span>
       </div>
       <section className="panel">
         <Perm label="终端执行" desc="执行命令前始终请求确认" value={store.settings.shellPerm} options={['每次询问', '始终允许', '已关闭']} onChange={(shellPerm) => store.patch({ shellPerm })} />
@@ -290,11 +324,12 @@ function Skills() {
       </div>
       {adding && (
         <Modal title="导入技能" onClose={() => setAdding(false)}>
-          <label className="field">名称<input value={name} onChange={(event) => setName(event.target.value)} /></label>
-          <label className="field">说明<textarea value={desc} onChange={(event) => setDesc(event.target.value)} /></label>
+          <label className="field">名称<input value={name} placeholder="例如 接口说明" onChange={(event) => setName(event.target.value)} /></label>
+          <label className="field">一句话说明<input value={desc} placeholder="对话里 @ 这个名字时会看到" onChange={(event) => setDesc(event.target.value)} /></label>
+          <label className="field">具体做法<textarea value={body} placeholder="写下要模型遵守的步骤。这段会在 @ 之后发给模型。" onChange={(event) => setBody(event.target.value)} /></label>
           <div className="actions">
             <button className="btn" type="button" onClick={() => setAdding(false)}>取消</button>
-            <button className="btn primary" type="button" onClick={() => { store.addSkill(name, desc); setAdding(false); setName(''); setDesc('') }}>导入</button>
+            <button className="btn primary" type="button" onClick={() => { if (store.addSkill(name, desc, body)) { setAdding(false); setName(''); setDesc(''); setBody('') } }}>导入</button>
           </div>
         </Modal>
       )}
@@ -409,8 +444,8 @@ function Shortcuts() {
         </section>
       ))}
       <div className="actions">
-        <span className="legend"><span>⌘ Command</span><span>⇧ Shift</span><span>⏎ Return</span></span>
-        <button className="btn" style={{ marginLeft: 'auto' }} type="button" onClick={() => { store.patch({ shortcutQuery: '', shortcutPlatform: 'macOS' }); store.notify('已恢复默认快捷键') }}>恢复默认</button>
+        <span className="legend"><span>{mod === 'Ctrl' ? 'Ctrl Control' : '⌘ Command'}</span><span>⇧ Shift</span><span>⏎ Return</span></span>
+        <button className="btn" style={{ marginLeft: 'auto' }} type="button" onClick={() => { store.patch({ shortcutQuery: '', shortcutPlatform: shortcutPlatformFromHost() }); store.notify('已恢复默认快捷键') }}>恢复默认</button>
       </div>
     </>
   )
@@ -428,7 +463,7 @@ function About() {
           <b style={{ fontSize: 18 }}>vecarbon harness</b>
           <p className="help">让想法，成为下一步。</p>
           <div className="ver"><span>版本 0.1.8</span><span className="badge">已是最新</span></div>
-          <p className="help">运行环境 · macOS / Apple Silicon</p>
+          <p className="help">运行环境 · {runtimeLabel()}</p>
         </div>
         <button className="btn grow" type="button" onClick={() => store.notify('已是最新版本')}><Icon name="refresh" size={14} /> 检查更新</button>
       </section>
@@ -455,7 +490,7 @@ function About() {
         </div>
         <div className="set-row">
           <div><b>诊断信息</b><p>遇到问题时，复制应用版本与运行环境信息以便排查。不包含对话、对话或项目内容。</p></div>
-          <button className="btn" type="button" onClick={() => { void navigator.clipboard?.writeText('vecarbon harness 0.1.8\nmacOS / Apple Silicon'); store.notify('已复制诊断信息') }}><Icon name="copy" size={14} /> 复制诊断信息</button>
+          <button className="btn" type="button" onClick={() => { void navigator.clipboard?.writeText(`vecarbon harness 0.1.8\n${runtimeLabel()}`); store.notify('已复制诊断信息') }}><Icon name="copy" size={14} /> 复制诊断信息</button>
         </div>
       </section>
       <div className="legal">

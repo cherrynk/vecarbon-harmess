@@ -4,6 +4,11 @@ import react from '@vitejs/plugin-react'
 
 const require = createRequire(import.meta.url)
 const { listDirectory, readText, writeText } = require('./electron/files.cjs')
+const { gitChanges } = require('./extension/gitstatus.cjs')
+const { makeDirectory } = require('./electron/projects.cjs')
+const { completeChat, probeProvider } = require('./electron/chat.cjs')
+const { appendSession, sessionMemory } = require('./electron/session.cjs')
+const { handleExtensionHttp } = require('./electron/extensions.cjs')
 
 function devFiles() {
   return {
@@ -24,8 +29,85 @@ function devFiles() {
           send(listDirectory(url.searchParams.get('root'), url.searchParams.get('dir')))
           return
         }
+        if (req.method === 'GET' && url.pathname === '/git') {
+          send(gitChanges(url.searchParams.get('root')))
+          return
+        }
+        if (url.pathname.startsWith('/extensions')) {
+          void handleExtensionHttp(req, res, url)
+          return
+        }
         if (req.method === 'GET' && url.pathname === '/read') {
           send(readText(url.searchParams.get('root'), url.searchParams.get('file')))
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/mkdir') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { parent?: string; name?: string }
+              send(makeDirectory(body.parent, body.name))
+            } catch {
+              send({ ok: false, error: '没能创建文件夹' })
+            }
+          })
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/session/memory') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: string; query?: string; messages?: { role: 'user' | 'assistant'; text: string }[] }
+              send(sessionMemory(body.id, body.messages, body.query))
+            } catch {
+              send({ ok: false, error: '没有读到这次任务的日志。' })
+            }
+          })
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/session/append') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: string; event?: { t: 'user' | 'assistant'; text: string; file?: string; wrote?: boolean } }
+              send(appendSession(body.id, body.event))
+            } catch {
+              send({ ok: false, error: '没有把这轮写进任务日志。' })
+            }
+          })
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/probe') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            void (async () => {
+              try {
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { base?: string; secret?: string; local?: boolean }
+                send(await probeProvider(body))
+              } catch {
+                send({ ok: false, error: '没有把这次请求发出去。' })
+              }
+            })()
+          })
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/chat') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            void (async () => {
+              try {
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { base?: string; secret?: string; model?: string; messages?: { role: 'system' | 'user'; content: string }[] }
+                send(await completeChat(body))
+              } catch {
+                send({ ok: false, error: '没有把这次请求发给模型。' })
+              }
+            })()
+          })
           return
         }
         if (req.method === 'POST' && url.pathname === '/write') {

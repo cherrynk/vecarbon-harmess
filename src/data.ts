@@ -5,13 +5,16 @@ export type SettingsTab =
   | 'skills'
   | 'privacy'
   | 'shortcuts'
+  | 'extensions'
   | 'about'
 
 export type Route =
   | { name: 'splash' }
   | { name: 'home' }
   | { name: 'task'; id: string }
+  | { name: 'project'; id: string }
   | { name: 'projects' }
+  | { name: 'start' }
   | { name: 'settings'; tab: SettingsTab }
 
 export type PreviewTab = 'preview' | 'files' | 'terminal'
@@ -30,6 +33,7 @@ export type TaskMessage = {
   role: 'user' | 'assistant'
   text: string
   plan?: string[]
+  steps?: string[]
   built?: boolean
 }
 
@@ -37,7 +41,7 @@ export type Task = {
   id: string
   title: string
   project: string
-  group: 'today' | 'yesterday'
+  createdAt: number
   status: 'done' | 'running'
   mode?: WorkMode
   messages: TaskMessage[]
@@ -62,6 +66,7 @@ export type Provider = {
   base: string
   secret: string
   model: string
+  models?: string[]
   connected: boolean
   local?: boolean
 }
@@ -78,13 +83,18 @@ export type McpServer = {
   blurb: string
 }
 
+export type SkillIcon = 'code' | 'file' | 'chart' | 'shield' | 'search' | 'beaker' | 'book'
+
 export type Skill = {
   id: string
   name: string
   desc: string
   tags: string
-  icon: 'code' | 'file' | 'chart' | 'shield' | 'search' | 'beaker' | 'book'
+  icon: SkillIcon
   on: boolean
+  handle: string
+  body: string
+  source: 'app' | 'workspace' | 'local'
   local?: boolean
 }
 
@@ -148,13 +158,13 @@ export function modePlaceholder(mode: WorkMode, dock = false) {
     if (mode === 'plan') return '补充要做的事。我会先改计划，不直接改文件'
     if (mode === 'debug') return '补充复现方式。我先查原因，再决定改哪里'
     if (mode === 'multitask') return '写下几件彼此独立的事，我会同时推进'
-    return '继续描述你的想法，或输入 / 使用技能'
+    return '继续描述你的想法，或输入 @ 使用技能'
   }
   if (mode === 'ask') return '问一个关于当前项目的问题，我只解释不改文件'
   if (mode === 'plan') return '描述你要做的事，我先给出可以确认的计划'
   if (mode === 'debug') return '描述能复现的问题，我先查原因再改'
   if (mode === 'multitask') return '一次写下几件彼此独立的事'
-  return '拖入文件作为参考，或输入 / 选择技能'
+  return '拖入文件作为参考，或输入 @ 选择技能'
 }
 
 export function modeReply(mode: WorkMode): TaskMessage {
@@ -176,81 +186,6 @@ export function modeReply(mode: WorkMode): TaskMessage {
   }
   return { role: 'assistant', text: '我先把这个请求拆成可以检查的步骤，再在本地工作区里完成。' }
 }
-
-export const seedTasks: Task[] = [
-  {
-    id: 'portfolio',
-    title: '构建个人作品集网站',
-    project: 'portfolio-web',
-    group: 'today',
-    status: 'done',
-    messages: [],
-  },
-  {
-    id: 'prd',
-    title: '整理产品需求文档',
-    project: 'product-docs',
-    group: 'today',
-    status: 'running',
-    messages: [
-      { role: 'user', text: '把零散的需求记录整理成一份可以评审的产品文档。' },
-      { role: 'assistant', text: '我先按目标、范围和未决问题分组，再补上验收标准。' },
-    ],
-  },
-  {
-    id: 'growth',
-    title: '分析本月用户增长数据',
-    project: 'growth-analysis',
-    group: 'today',
-    status: 'running',
-    messages: [
-      { role: 'user', text: '看看本月用户增长，指出变化最大的环节。' },
-      { role: 'assistant', text: '我先核对新增、激活和留存，再把变化写成下一步行动。' },
-    ],
-  },
-  {
-    id: 'auth',
-    title: '重构登录与鉴权模块',
-    project: 'auth-service',
-    group: 'today',
-    status: 'done',
-    messages: [
-      { role: 'user', text: '把登录和权限检查收成一层，别再散落在各个路由里。' },
-      { role: 'assistant', text: '我会先标出所有入口，再把校验收拢到一个中间层。' },
-    ],
-  },
-  {
-    id: 'api',
-    title: '设计 API 接口规范',
-    project: 'auth-service',
-    group: 'yesterday',
-    status: 'done',
-    messages: [
-      { role: 'user', text: '给鉴权服务补一版接口规范，方便前端对齐。' },
-      { role: 'assistant', text: '我按资源、错误码和示例请求整理了一版草案。' },
-    ],
-  },
-  {
-    id: 'testbed',
-    title: '搭建自动化测试环境',
-    project: 'automation-lab',
-    group: 'yesterday',
-    status: 'done',
-    messages: [
-      { role: 'user', text: '搭一个可以在本地重复跑的测试环境。' },
-      { role: 'assistant', text: '环境脚本已经放在项目里，失败时会留下日志。' },
-    ],
-  },
-]
-
-export const seedProjects: Project[] = [
-  { id: 'portfolio-web', name: 'portfolio-web', desc: '个人作品集网站与组件实验', tags: ['React', 'Tailwind'], tasks: 3, time: '2 分钟前' },
-  { id: 'product-docs', name: 'product-docs', desc: '产品需求、接口规范与设计文稿', tags: ['Markdown', '文档'], tasks: 5, time: '12 分钟前', running: 1 },
-  { id: 'growth-analysis', name: 'growth-analysis', desc: '用户增长分析与可视化报表', tags: ['Python', '数据分析'], tasks: 2, time: '28 分钟前', running: 1 },
-  { id: 'auth-service', name: 'auth-service', desc: '登录、鉴权与权限管理服务', tags: ['TypeScript', 'Node.js'], tasks: 4, time: '昨天' },
-  { id: 'design-system', name: 'design-system', desc: '基础组件与设计语言探索', tags: ['React', 'UI 组件'], tasks: 2, time: '昨天' },
-  { id: 'automation-lab', name: 'automation-lab', desc: '自动化脚本与测试工作流', tags: ['Python', '自动化'], tasks: 1, time: '3 天前' },
-]
 
 export const seedProviders: Provider[] = [
   {
@@ -310,15 +245,6 @@ export const seedMcp: McpServer[] = [
     dir: '',
     blurb: '打开网页并读取页面内容。默认不自动连接。',
   },
-]
-
-export const seedSkills: Skill[] = [
-  { id: 'frontend', name: '前端开发', desc: '构建响应式界面，搭建项目的组件与样式规范。', tags: 'React · TypeScript · Tailwind', icon: 'code', on: true },
-  { id: 'docs', name: '文档写作', desc: '从零散资料中归纳结构，生成清晰的产品文档。', tags: '需求 · PRD · 技术文稿', icon: 'file', on: true },
-  { id: 'data', name: '数据分析', desc: '清理数据、识别趋势，将结果转化为可视化洞察。', tags: 'Python · CSV · 图表', icon: 'chart', on: true },
-  { id: 'review', name: '代码审查', desc: '检查潜在问题，给出可执行的质量与安全建议。', tags: '质量检查 · 测试 · 安全', icon: 'shield', on: true },
-  { id: 'research', name: '研究检索', desc: '围绕一个问题收集来源，并标出还不能确定的部分。', tags: '检索 · 摘要 · 引用', icon: 'search', on: false },
-  { id: 'tests', name: '测试生成', desc: '为现有模块补上可以重复运行的测试。', tags: '单元测试 · 夹具', icon: 'beaker', on: false, local: true },
 ]
 
 export const shortcuts = [

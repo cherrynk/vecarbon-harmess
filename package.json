@@ -6,11 +6,68 @@
   "description": "vecarbon harness desktop",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently -k -n web,app \"vite --host 127.0.0.1 --port 5173 --strictPort\" \"wait-on http://127.0.0.1:5173 && ELECTRON_DEV=1 electron .\"",
+    "dev": "node scripts/dev.mjs",
+    "rebuild:native": "electron-rebuild -f -w node-pty",
     "dev:web": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "vite build",
     "build:embed": "vite build --config vite.embed.config.ts",
-    "start": "electron ."
+    "start": "electron .",
+    "dist:win": "node scripts/prepare-node-pty.mjs && vite build && electron-builder --win nsis --x64",
+    "dist:mac": "vite build && electron-builder --mac dmg --arm64 --x64"
+  },
+  "build": {
+    "appId": "com.vecarbon.harness",
+    "productName": "vecarbon harness",
+    "executableName": "vecarbon-harness",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "extension/**/*",
+      "package.json",
+      "!node_modules/**/*",
+      "node_modules/node-pty/**/*",
+      "node_modules/node-addon-api/**/*"
+    ],
+    "asarUnpack": [
+      "electron/pty_bridge.py",
+      "**/node_modules/node-pty/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "vecarbon-harness-${version}-win-${arch}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": null
+    },
+    "dmg": {
+      "title": "vecarbon harness ${version}",
+      "artifactName": "vecarbon-harness-${version}-mac-${arch}.${ext}"
+    }
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -18,7 +75,6 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "concurrently": "^9.2.5",
-    "electron": "^41.7.1",
     "monaco-editor": "^0.58.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -27,7 +83,16 @@
     "wait-on": "^9.5.1"
   },
   "devDependencies": {
+    "@electron/rebuild": "^4.0.1",
+    "electron": "^41.7.1",
+    "electron-builder": "^26.18.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true
   }
 }

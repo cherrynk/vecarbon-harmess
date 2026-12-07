@@ -2,13 +2,29 @@ const { spawn } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { expandUser, isInside, realPath, underHomeOrTemp } = require('./paths.cjs')
 
 function expand(input) {
-  const home = os.homedir()
-  let value = String(input || '').trim() || path.join(home, 'Documents', 'vecarbon', 'projects')
-  if (value === '~') value = home
-  else if (value.startsWith('~/')) value = path.join(home, value.slice(2))
-  return path.resolve(value)
+  const value = String(input || '').trim()
+  if (!value) return expandUser(path.join(os.homedir(), 'Documents', 'vecarbon', 'projects'))
+  return expandUser(value)
+}
+
+function resolveParent(parent) {
+  const root = expand(parent)
+  if (!root) return { ok: false, error: '目录无效' }
+  if (fs.existsSync(root)) {
+    let stat
+    try {
+      stat = fs.statSync(root)
+    } catch {
+      return { ok: false, error: '目录无效' }
+    }
+    if (!stat.isDirectory()) return { ok: false, error: '这不是文件夹' }
+    return { ok: true, root: realPath(root) }
+  }
+  if (!underHomeOrTemp(root)) return { ok: false, error: '只能在用户目录或已有文件夹里创建项目' }
+  return { ok: true, root }
 }
 
 function validGitUrl(input) {
@@ -62,28 +78,43 @@ function run(command, args, cwd) {
   })
 }
 
-function registerProjects(ipcMain) {
-  ipcMain.handle('create-directory', (_event, parent, name) => {
-    const folder = safeName(name)
-    if (!folder) return { ok: false, error: '项目名称无效' }
-    const root = expand(parent)
-    fs.mkdirSync(root, { recursive: true })
-    const dir = path.join(root, folder)
-    if (fs.existsSync(dir)) return { ok: false, error: '同名文件夹已经存在' }
+function makeDirectory(parent, name) {
+  const folder = safeName(name)
+  if (!folder) return { ok: false, error: '项目名称无效' }
+  const place = resolveParent(parent)
+  if (!place.ok) return place
+  const dir = path.join(place.root, folder)
+  if (!isInside(place.root, dir)) return { ok: false, error: '项目名称无效' }
+  if (fs.existsSync(dir)) return { ok: false, error: '同名文件夹已经存在' }
+  try {
+    fs.mkdirSync(place.root, { recursive: true })
     fs.mkdirSync(dir)
-    return { ok: true, path: dir, name: folder }
-  })
+    fs.writeFileSync(path.join(dir, 'README.md'), `# ${folder}\n`, 'utf8')
+  } catch {
+    return { ok: false, error: '没能创建文件夹' }
+  }
+  return { ok: true, path: dir, name: folder }
+}
+
+function registerProjects(ipcMain) {
+  ipcMain.handle('create-directory', (_event, parent, name) => makeDirectory(parent, name))
 
   ipcMain.handle('clone-repository', async (_event, url, parent) => {
     const remote = String(url || '').trim()
     if (!validGitUrl(remote)) return { ok: false, error: '请使用 https、ssh 或 git@ 开头的仓库地址' }
     const name = repoName(remote)
     if (!name) return { ok: false, error: '无法从地址里识别仓库名称' }
-    const root = expand(parent)
-    fs.mkdirSync(root, { recursive: true })
-    const dir = path.join(root, name)
+    const place = resolveParent(parent)
+    if (!place.ok) return place
+    const dir = path.join(place.root, name)
+    if (!isInside(place.root, dir)) return { ok: false, error: '无法从地址里识别仓库名称' }
+    try {
+      fs.mkdirSync(place.root, { recursive: true })
+    } catch {
+      return { ok: false, error: '没能创建文件夹' }
+    }
     if (fs.existsSync(dir)) return { ok: false, error: '同名文件夹已经存在' }
-    const result = await run('git', ['clone', '--', remote, name], root)
+    const result = await run('git', ['clone', '--', remote, name], place.root)
     if (result.code !== 0 || !fs.existsSync(dir)) {
       const detail = redact(result.stderr).split('\n').filter(Boolean).pop()
       return { ok: false, error: detail || '克隆没有完成' }
@@ -92,4 +123,4 @@ function registerProjects(ipcMain) {
   })
 }
 
-module.exports = { registerProjects, validGitUrl, repoName, safeName }
+module.exports = { registerProjects, validGitUrl, repoName, safeName, makeDirectory }

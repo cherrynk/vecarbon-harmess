@@ -1,6 +1,15 @@
 const fs = require('fs')
 const path = require('path')
 const vscode = require('vscode')
+const { gitChanges } = require('./gitstatus.cjs')
+
+const STATUS_TEXT = { added: '新增', modified: '已修改', deleted: '已删除', conflict: '有冲突' }
+const STATUS_COLOR = {
+  added: 'gitDecoration.untrackedResourceForeground',
+  modified: 'gitDecoration.modifiedResourceForeground',
+  deleted: 'gitDecoration.deletedResourceForeground',
+  conflict: 'gitDecoration.conflictingResourceForeground',
+}
 
 const DIST = path.join(__dirname, 'dist')
 
@@ -55,6 +64,26 @@ async function reveal() {
 }
 
 function activate(context) {
+  const changes = new ChangeTree()
+  const decorations = new ChangeColors(changes)
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*')
+  let pending = null
+  const schedule = () => {
+    clearTimeout(pending)
+    pending = setTimeout(() => changes.refresh(), 800)
+  }
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('vecarbon.changes', changes),
+    vscode.window.registerFileDecorationProvider(decorations),
+    vscode.commands.registerCommand('vecarbon.refreshChanges', () => changes.refresh()),
+    vscode.workspace.onDidSaveTextDocument(schedule),
+    watcher,
+    watcher.onDidChange(schedule),
+    watcher.onDidCreate(schedule),
+    watcher.onDidDelete(schedule),
+  )
+  changes.refresh()
+
   const provider = {
     resolveWebviewView(webviewView) {
       const webview = webviewView.webview
@@ -84,7 +113,88 @@ function activate(context) {
       webviewOptions: { retainContextWhenHidden: true },
     }),
   )
-  setTimeout(() => { void reveal() }, 700)
+  if (!process.env.VECARBON_HOST) setTimeout(() => { void reveal() }, 700)
+}
+
+class ChangeTree {
+  constructor() {
+    this.entries = []
+    this.byPath = new Map()
+    this._onDidChange = new vscode.EventEmitter()
+    this.onDidChangeTreeData = this._onDidChange.event
+  }
+
+  refresh() {
+    const folder = vscode.workspace.workspaceFolders?.[0]
+    const result = folder ? gitChanges(folder.uri.fsPath) : { ok: true, entries: [] }
+    this.entries = result.entries || []
+    this.byPath = new Map(this.entries.map((entry) => [normPath(entry.path), entry]))
+    this._onDidChange.fire()
+  }
+
+  getTreeItem(element) {
+    if (element.group) {
+      const item = new vscode.TreeItem(element.group, vscode.TreeItemCollapsibleState.Expanded)
+      item.description = String(element.count)
+      return item
+    }
+    const item = new vscode.TreeItem(element.name, vscode.TreeItemCollapsibleState.None)
+    item.resourceUri = element.uri
+    item.description = STATUS_TEXT[element.kind] || ''
+    item.tooltip = `${element.uri.fsPath} · ${STATUS_TEXT[element.kind] || ''}`
+    item.command = {
+      command: 'vscode.open',
+      title: '打开文件',
+      arguments: [element.uri],
+    }
+    return item
+  }
+
+  getChildren(element) {
+    if (element?.group) return element.items
+    if (element) return []
+    const groups = [
+      ['已修改', 'modified'],
+      ['新增', 'added'],
+      ['已删除', 'deleted'],
+      ['冲突', 'conflict'],
+    ]
+    return groups.flatMap(([title, kind]) => {
+      const items = this.entries
+        .filter((entry) => entry.kind === kind)
+        .map((entry) => ({
+          kind,
+          name: path.basename(entry.path) + (entry.directory ? '/' : ''),
+          uri: vscode.Uri.file(entry.path),
+        }))
+      if (!items.length) return []
+      return [{ group: title, count: items.length, items }]
+    })
+  }
+}
+
+class ChangeColors {
+  constructor(tree) {
+    this.tree = tree
+    this._onDidChange = new vscode.EventEmitter()
+    this.onDidChangeFileDecorations = this._onDidChange.event
+    tree.onDidChangeTreeData(() => this._onDidChange.fire(undefined))
+  }
+
+  provideFileDecoration(uri) {
+    const key = normPath(uri.fsPath)
+    let hit = this.tree.byPath?.get(key)
+    if (!hit) {
+      hit = this.tree.entries.find((entry) => entry.directory && entry.kind === 'added' && key.startsWith(`${normPath(entry.path)}/`))
+    }
+    if (!hit) return undefined
+    const color = new vscode.ThemeColor(STATUS_COLOR[hit.kind] || STATUS_COLOR.modified)
+    return new vscode.FileDecoration(hit.label || undefined, STATUS_TEXT[hit.kind], color)
+  }
+}
+
+function normPath(file) {
+  return path.resolve(file).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
 function deactivate() {}

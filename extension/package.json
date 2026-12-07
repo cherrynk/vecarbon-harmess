@@ -26,6 +26,26 @@
           "type": "webview",
           "id": "vecarbon.chat",
           "name": "任务"
+        },
+        {
+          "id": "vecarbon.changes",
+          "name": "更改"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "vecarbon.refreshChanges",
+        "title": "刷新文件修改状态",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "vecarbon.refreshChanges",
+          "when": "view == vecarbon.changes",
+          "group": "navigation"
         }
       ]
     }

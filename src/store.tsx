@@ -1,12 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   defaultSettings,
-  modeReply,
   seedMcp,
-  seedProjects,
   seedProviders,
-  seedSkills,
-  seedTasks,
   workModes,
   type McpServer,
   type PreviewTab,
@@ -19,9 +15,29 @@ import {
   type Task,
   type WorkMode,
 } from './data'
+import { mentionedFile, rankProjectFiles, rankReviewFiles, wantsProjectReview, wantsSystemChange } from './fileChange'
+import { findInProject, listProjectFiles, localFiles } from './localFiles'
+import { bundledSkills } from './skillCatalog'
+import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
+import { chooseProjectFile, editWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
+import { sessionAppend, sessionMemory } from './sessionLog'
+import { shortcutPlatformFromHost } from './platform'
 
 const SETTINGS_KEY = 'vecarbon-harmess-settings'
 const DATA_KEY = 'vecarbon-harmess-data'
+
+async function probeConnection(payload: { base: string; secret: string; local?: boolean }) {
+  if (window.vecarbon?.probeProvider) return window.vecarbon.probeProvider(payload)
+  if (import.meta.env.DEV) {
+    const response = await fetch('/__vecarbon/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    return await response.json() as { ok: boolean; ms?: number; models?: string[]; error?: string }
+  }
+  return { ok: false, error: '当前窗口还不能测试连接。' }
+}
 
 type Persisted = {
   tasks: Task[]
@@ -66,19 +82,24 @@ type Store = {
   createProject: (name: string, desc: string) => void
   updateProvider: (id: string, partial: Partial<Provider>) => void
   addProvider: () => void
-  testProvider: (id: string) => void
+  testProvider: (id: string) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
   addMcp: (name: string, command: string) => void
   toggleSkill: (id: string) => void
-  addSkill: (name: string, desc: string) => void
+  addSkill: (name: string, desc: string, body: string) => boolean
+  removeSkill: (id: string) => void
   chooseDirectory: () => Promise<void>
   clearLocal: () => void
   newTaskOpen: boolean
   setNewTaskOpen: (open: boolean) => void
   startInProject: (project: { name: string; desc: string; path?: string; tags: string[] }) => void
-  sideView: 'explorer' | 'tasks'
-  setSideView: (view: 'explorer' | 'tasks') => void
-  editor: { root: string; path: string } | null
-  openEditor: (file: { root: string; path: string }) => void
+  openProject: (id: string) => void
+  openProjectWindow: (id: string) => void
+  openStartWindow: () => void
+  sideView: 'explorer' | 'tasks' | 'extensions'
+  setSideView: (view: 'explorer' | 'tasks' | 'extensions') => void
+  editor: { root: string; path: string; untitled?: boolean; content?: string } | null
+  editorTick: number
+  openEditor: (file: { root: string; path: string; untitled?: boolean; content?: string }) => void
   closeEditor: () => void
 }
 
@@ -94,32 +115,57 @@ function loadSettings(): Settings {
   }
 }
 
+const DEMO_TASK_IDS = new Set(['portfolio', 'prd', 'growth', 'auth', 'api', 'testbed'])
+const DEMO_PROJECT_IDS = new Set(['portfolio-web', 'product-docs', 'growth-analysis', 'auth-service', 'design-system', 'automation-lab'])
+
+function normalizeTask(raw: Partial<Task> & { id?: string }): Task | null {
+  if (!raw.id || !raw.title || DEMO_TASK_IDS.has(raw.id)) return null
+  const fromId = /^t-(\d{10,})$/.exec(raw.id)
+  const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : (fromId ? Number(fromId[1]) : Date.now())
+  return {
+    id: raw.id,
+    title: raw.title,
+    project: raw.project || '个人工作区',
+    createdAt,
+    status: raw.status === 'running' ? 'running' : 'done',
+    mode: raw.mode,
+    messages: Array.isArray(raw.messages) ? raw.messages : [],
+  }
+}
+
 function loadData(): Persisted {
+  const empty = { tasks: [] as Task[], projects: [] as Project[], providers: seedProviders, mcp: seedMcp, skills: [] as Skill[] }
   try {
     const raw = localStorage.getItem(DATA_KEY)
-    if (!raw) return { tasks: seedTasks, projects: seedProjects, providers: seedProviders, mcp: seedMcp, skills: seedSkills }
+    if (!raw) return empty
     const parsed = JSON.parse(raw) as Partial<Persisted>
     return {
-      tasks: parsed.tasks?.length ? parsed.tasks : seedTasks,
-      projects: parsed.projects?.length ? parsed.projects : seedProjects,
+      tasks: (parsed.tasks ?? []).map((task) => normalizeTask(task)).filter((task): task is Task => task !== null),
+      projects: (parsed.projects ?? []).filter((project) => !(DEMO_PROJECT_IDS.has(project.id) && !project.path)),
       providers: parsed.providers?.length ? parsed.providers : seedProviders,
       mcp: parsed.mcp?.length ? parsed.mcp : seedMcp,
-      skills: parsed.skills?.length ? parsed.skills : seedSkills,
+      skills: parsed.skills || [],
     }
   } catch {
-    return { tasks: seedTasks, projects: seedProjects, providers: seedProviders, mcp: seedMcp, skills: seedSkills }
+    return empty
   }
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const booted = sessionStorage.getItem('vecarbon-booted') === '1'
+  const params = new URLSearchParams(window.location.search)
+  const launchStart = params.get('start') === '1'
+  const launchProject = launchStart ? '' : (params.get('project') || '')
+  const booted = sessionStorage.getItem('vecarbon-booted') === '1' || Boolean(launchProject) || launchStart
   const initial = useMemo(loadData, [])
-  const [route, setRoute] = useState<Route>(booted ? { name: 'home' } : { name: 'splash' })
+  const [route, setRoute] = useState<Route>(
+    launchStart ? { name: 'start' } : launchProject ? { name: 'project', id: launchProject } : booted ? { name: 'home' } : { name: 'splash' },
+  )
   const [tasks, setTasks] = useState(initial.tasks)
   const [projects, setProjects] = useState(initial.projects)
   const [providers, setProviders] = useState(initial.providers)
   const [mcp, setMcp] = useState(initial.mcp)
-  const [skills, setSkills] = useState(initial.skills)
+  const skillFlags = useRef(new Map(initial.skills.filter((skill) => skill.id && skill.source !== 'local' && !skill.local).map((skill) => [skill.id, skill.on !== false])))
+  const [skills, setSkills] = useState(() => mergeSkillList(bundledSkills(), savedLocalSkills(initial.skills), skillFlags.current))
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const [sidebar, setSidebar] = useState(true)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -130,15 +176,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [workspace, setWorkspace] = useState('个人工作区')
   const [workspacesOpen, setWorkspacesOpen] = useState(false)
   const [newTaskOpen, setNewTaskOpen] = useState(false)
-  const [sideView, setSideView] = useState<'explorer' | 'tasks'>('explorer')
-  const [editor, setEditor] = useState<{ root: string; path: string } | null>(null)
+  const [sideView, setSideView] = useState<'explorer' | 'tasks' | 'extensions'>('explorer')
+  const [editor, setEditor] = useState<{ root: string; path: string; untitled?: boolean; content?: string } | null>(null)
+  const [editorTick, setEditorTick] = useState(0)
+  const launched = useRef(false)
 
   useEffect(() => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
   }, [settings])
 
   useEffect(() => {
-    const payload: Persisted = { tasks, projects, providers, mcp, skills }
+    const payload: Persisted = {
+      tasks,
+      projects,
+      providers,
+      mcp,
+      skills: skills.map((skill) => skill.source === 'local' ? skill : { ...skill, body: '' }),
+    }
     localStorage.setItem(DATA_KEY, JSON.stringify(payload))
   }, [tasks, projects, providers, mcp, skills])
 
@@ -147,6 +201,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const dark = settings.theme === 'dark'
         || (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
       document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+      if (window.vecarbon?.platform === 'win32') {
+        void window.vecarbon.setTitleBarOverlay?.(dark
+          ? { color: '#14161c', symbolColor: '#f3f4f8' }
+          : { color: '#f7f8fb', symbolColor: '#1b2130' })
+      }
     }
     apply()
     const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -155,7 +214,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [settings.theme])
 
   useEffect(() => {
-    if (window.vecarbon) document.documentElement.dataset.desktop = '1'
+    if (!launchStart) return
+    sessionStorage.setItem('vecarbon-booted', '1')
+    document.title = '新窗口 · vecarbon'
+  }, [launchStart])
+
+  useEffect(() => {
+    if (!launchProject || launched.current) return
+    const project = projects.find((item) => item.id === launchProject)
+    if (!project) return
+    launched.current = true
+    sessionStorage.setItem('vecarbon-booted', '1')
+    const folder = project.path
+    if (folder) {
+      setSettings((current) => current.workspaceDir === folder ? current : { ...current, workspaceDir: folder })
+    }
+    setWorkspace(project.name)
+    setPreviewTab('files')
+    document.title = `${project.name} · vecarbon`
+  }, [launchProject, projects])
+
+  useEffect(() => {
+    if (window.vecarbon) {
+      document.documentElement.dataset.desktop = '1'
+      document.documentElement.dataset.platform = window.vecarbon.platform
+    }
+    if (localStorage.getItem('vecarbon-shortcut-os') === '1') return
+    const next = shortcutPlatformFromHost()
+    setSettings((current) => current.shortcutPlatform === next ? current : { ...current, shortcutPlatform: next })
+    localStorage.setItem('vecarbon-shortcut-os', '1')
   }, [])
 
   useEffect(() => {
@@ -164,12 +251,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer)
   }, [toast])
 
+  useEffect(() => {
+    let cancel = false
+    const load = async () => {
+      const preferred = settings.workspaceDir
+      const listed = preferred ? await localFiles.list(preferred) : { ok: false as const }
+      const root = listed.ok && listed.root ? listed.root : await localFiles.appRoot()
+      const extra = await workspaceSkills(root || '')
+      if (cancel) return
+      setSkills((current) => mergeSkillList([...bundledSkills(), ...extra], current, skillFlags.current))
+    }
+    void load()
+    return () => { cancel = true }
+  }, [settings.workspaceDir])
+
   const patch = (partial: Partial<Settings>) => setSettings((current) => ({ ...current, ...partial }))
 
   const notify = (message: string) => setToast(message)
 
   const go = (next: Route) => {
-    setEditor(null)
+    if (next.name !== 'task' && next.name !== 'project') setEditor(null)
     setRoute(next)
     setWorkspacesOpen(false)
     if (next.name !== 'splash') sessionStorage.setItem('vecarbon-booted', '1')
@@ -181,45 +282,284 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       notify('先写下一句你想完成的事')
       return
     }
-    if (settings.workMode === 'agent' && text.includes('作品集')) {
-      setComposer('')
-      go({ name: 'task', id: 'portfolio' })
-      return
-    }
     const id = `t-${Date.now()}`
     const title = text.length > 18 ? `${text.slice(0, 18)}…` : text
     const mode = settings.workMode
     const task: Task = {
       id,
       title,
-      project: 'draft',
-      group: 'today',
+      project: workspace,
+      createdAt: Date.now(),
       mode,
       status: mode === 'ask' || mode === 'agent' ? 'done' : 'running',
       messages: [
         { role: 'user', text },
-        modeReply(mode),
+        { role: 'assistant', text: '正在把文件发给模型。', steps: openingSteps() },
       ],
     }
     setTasks((current) => [task, ...current])
     setComposer('')
+    setPreviewTab('files')
     go({ name: 'task', id })
+    void applyRequest(id, text, mode, [])
+  }
+
+  const resolveFile = async (hinted: string) => {
+    const roots = [editor?.root, settings.workspaceDir].filter((item): item is string => Boolean(item))
+    if (!roots.length) {
+      const fallback = await localFiles.appRoot()
+      if (fallback) roots.push(fallback)
+    }
+    if (hinted) {
+      for (const root of roots) {
+        const found = await findInProject(root, hinted)
+        if (found) return found
+      }
+      return null
+    }
+    return editor
+  }
+
+  const chooseSystemFile = async (instruction: string, steps: string[]) => {
+    const roots = [settings.workspaceDir, editor?.root].filter((item): item is string => Boolean(item))
+    const appRoot = await localFiles.appRoot()
+    if (appRoot) roots.unshift(appRoot)
+    const seen = new Set<string>()
+    const indexed: { root: string; path: string; rel: string }[] = []
+    for (const root of roots) {
+      if (seen.has(root)) continue
+      seen.add(root)
+      const files = await listProjectFiles(root)
+      const label = root.split(/[/\\]/).filter(Boolean).pop() || root
+      indexed.push(...files.map((file) => ({ ...file, rel: roots.length > 1 ? `${label}/${file.rel}` : file.rel })))
+    }
+    const ranked = rankProjectFiles(indexed, instruction)
+    const chosen = await chooseProjectFile({
+      label: settings.defaultModel,
+      providerId: settings.providerId,
+      providers,
+      instruction,
+      files: ranked.map((file) => file.rel),
+    })
+    const match = ranked.find((file) => file.rel === chosen)
+    if (!match) return null
+    steps.push(`选定 ${match.rel}。`)
+    return { root: match.root, path: match.path }
+  }
+
+  const openingSteps = () => [
+    `发给 ${settings.defaultModel} 处理。`,
+  ]
+
+  const collectProjectReview = async (instruction: string, steps: string[]) => {
+    const roots = settings.workspaceDir
+      ? [settings.workspaceDir]
+      : editor?.root
+        ? [editor.root]
+        : []
+    if (!roots.length) {
+      const fallback = await localFiles.appRoot()
+      if (fallback) roots.push(fallback)
+    }
+    const indexed: { root: string; path: string; rel: string }[] = []
+    for (const root of roots) indexed.push(...await listProjectFiles(root))
+    const source = indexed.filter((file) => !/\.sql$/i.test(file.rel) && !/未命名/.test(file.rel))
+    if (!source.length || !roots[0]) return ''
+    const folder = roots[0].split(/[/\\]/).filter(Boolean).pop() || roots[0]
+    const ranked = rankReviewFiles(source, instruction, 40)
+    const outline = ranked.map((file) => file.rel)
+    const parts = [
+      `项目：${folder}`,
+      `可审查源文件 ${source.length} 个，列出其中 ${outline.length} 个：`,
+      ...outline.map((rel) => `- ${rel}`),
+      '展开阅读的文件：',
+    ]
+    let total = parts.join('\n').length
+    const opened: string[] = []
+    for (const file of ranked.slice(0, 8)) {
+      const loaded = await localFiles.read(file.root, file.path)
+      if (!loaded.ok || !loaded.content || loaded.binary) continue
+      const body = loaded.content.length > 8000 ? `${loaded.content.slice(0, 8000)}\n…（后面省略）` : loaded.content
+      if (total + body.length > 36000) break
+      total += body.length
+      opened.push(file.rel.split(/[/\\]/).pop() || file.rel)
+      parts.push(`文件：${file.rel}\n${body}`)
+    }
+    if (!opened.length) return ''
+    steps.push(`从 ${folder} 读了 ${opened.join('、')}。`)
+    return parts.join('\n')
+  }
+
+  const priorTurns = (taskId: string) => (tasks.find((item) => item.id === taskId)?.messages ?? [])
+    .filter((message) => message.text !== '正在把文件发给模型。')
+    .map((message) => ({ role: message.role, text: message.text }))
+
+  const rememberTurn = async (taskId: string, instruction: string, reply: string, file?: string, wrote?: boolean) => {
+    await sessionAppend(taskId, { t: 'user', text: instruction })
+    await sessionAppend(taskId, { t: 'assistant', text: reply, file, wrote })
+  }
+
+  const applyRequest = async (taskId: string, text: string, mode: WorkMode, history: string[]) => {
+    const steps = openingSteps()
+    let instruction = text
+    let reply = '处理文件时出错了，文件没有改。'
+    let fileName = ''
+    let wrote = false
+    try {
+      const namedNow = mentionedFile(text)
+      const namedBefore = history.map((item) => mentionedFile(item)).find(Boolean) || ''
+      const asksChange = /注释|改成|换成|替换|改为|删除|追加|加上|末尾/.test(text)
+      const commentFollowUp = Boolean(namedNow)
+        && !asksChange
+        && history.some((item) => /注释/.test(item))
+      instruction = commentFollowUp ? `${text}\n给这个文件加注释` : text
+      const expanded = expandSkills(instruction, skills)
+      if (expanded.names.length) {
+        instruction = expanded.text
+        steps.push(`已带上技能：${expanded.names.join('、')}。`)
+      }
+      if (commentFollowUp) steps.push('上一句要加注释，这句给出了文件名，两句合在一起处理。')
+      let remembered = await sessionMemory(taskId, priorTurns(taskId), instruction)
+      if (remembered.compress?.source) {
+        const summary = await summarizeMemory({
+          label: settings.defaultModel,
+          providerId: settings.providerId,
+          providers,
+          source: remembered.compress.source,
+        })
+        if (summary) {
+          const saved = await sessionAppend(taskId, { t: 'summary', text: summary, upto: remembered.compress.upto })
+          if (saved.ok) {
+            steps.push('较早的对话已压成一段摘要。')
+            remembered = await sessionMemory(taskId, priorTurns(taskId), instruction)
+          }
+        }
+      }
+      const memory = remembered.ok ? (remembered.memory || '') : ''
+      if (remembered.hits) steps.push(`按这句话从日志里找回了 ${remembered.hits} 段较早的记录。`)
+      else if (memory) steps.push('已带上这次任务最近的对话。')
+      const hinted = namedNow || (asksChange ? namedBefore : '')
+      const projectReview = !hinted && wantsProjectReview(text)
+      const systemChange = !hinted && !projectReview && wantsSystemChange(text)
+      if (projectReview) {
+        steps.push('这句话要审查当前项目，不依赖已经打开的文件。')
+        const bundle = await collectProjectReview(instruction, steps)
+        if (!bundle) {
+          reply = '当前项目里没有读到可审查的源码。'
+          steps.push(reply)
+          replaceAssistant(taskId, reply, steps)
+          return
+        }
+        const outcome = await reviewWithModel({
+          label: settings.defaultModel,
+          providerId: settings.providerId,
+          providers,
+          instruction,
+          memory,
+          bundle,
+        })
+        steps.push(...outcome.steps.filter((step) => !steps.includes(step)))
+        reply = outcome.reply || '没有得到审查结果。'
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
+      if (hinted) steps.push(`按文件名在当前项目里找 ${hinted}。`)
+      else if (systemChange) steps.push('这句话没有指定文件，按系统功能在项目源码里选要改的文件。')
+      else steps.push('这句话里没有文件名，接着看有没有已经打开的文件。')
+      const file = hinted
+        ? await resolveFile(hinted)
+        : systemChange
+          ? await chooseSystemFile(instruction, steps)
+          : (editor && !editor.untitled ? editor : null)
+      if (!file) {
+        steps.push(hinted ? `没有找到 ${hinted}。` : systemChange ? '没有选定要改的源文件，只让模型说明。' : '没有打开的文件。')
+        const outcome = await finishWithModel(taskId, instruction, mode, memory, hinted, '', steps)
+        reply = outcome?.reply || reply
+        return
+      }
+      const name = file.path.split(/[/\\]/).pop() || file.path
+      fileName = name
+      steps.push(hinted ? `找到 ${name}，发给模型。` : systemChange ? `把 ${name} 发给模型。` : `使用已经打开的 ${name}，发给模型。`)
+      setEditor(file)
+      setPreviewTab('files')
+      const loaded = await localFiles.read(file.root, file.path)
+      if (!loaded.ok || loaded.content == null) {
+        steps.push('文件没有读出来，所以不写入。')
+        reply = loaded.error || '没有读到打开的文件，所以没有改。'
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
+      const outcome = await finishWithModel(taskId, instruction, mode, memory, name, loaded.content, steps)
+      reply = outcome?.reply || reply
+      if (!outcome?.write) return
+      const saved = await localFiles.write(file.root, file.path, outcome.content)
+      if (!saved.ok) {
+        steps.push('保存没有成功。')
+        reply = saved.error || '没有保存到文件。'
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
+      wrote = true
+      steps.push('已经保存。')
+      setEditorTick((n) => n + 1)
+      replaceAssistant(taskId, outcome.reply, steps)
+    } catch {
+      steps.push('处理中断了，文件没有改。')
+      replaceAssistant(taskId, reply, steps)
+    } finally {
+      await rememberTurn(taskId, instruction, reply, fileName, wrote)
+    }
+  }
+
+  const finishWithModel = async (taskId: string, text: string, mode: WorkMode, memory: string, fileName: string, content: string, steps: string[]) => {
+    const outcome = await editWithModel({
+      label: settings.defaultModel,
+      providerId: settings.providerId,
+      providers,
+      mode,
+      instruction: text,
+      memory,
+      fileName,
+      content,
+    })
+    steps.push(...outcome.steps.filter((step) => !steps.includes(step)))
+    if (!outcome.write) replaceAssistant(taskId, outcome.reply, steps)
+    return outcome
+  }
+
+  const replaceAssistant = (taskId: string, text: string, steps?: string[]) => {
+    const savedSteps = steps?.slice()
+    setTasks((current) => current.map((task) => {
+      if (task.id !== taskId) return task
+      const messages = task.messages.slice()
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index].role === 'assistant') {
+          messages[index] = { ...messages[index], text, ...(savedSteps ? { steps: savedSteps } : {}) }
+          break
+        }
+      }
+      return { ...task, messages }
+    }))
   }
 
   const reply = (taskId: string, text: string) => {
     const trimmed = text.trim()
     if (!trimmed) return
+    const mode = settings.workMode
     setTasks((current) => current.map((task) => task.id === taskId
       ? {
           ...task,
           messages: [
             ...task.messages,
             { role: 'user', text: trimmed },
-            modeReply(settings.workMode),
+            { role: 'assistant', text: '正在把文件发给模型。', steps: openingSteps() },
           ],
         }
       : task))
     setComposer('')
+    setPreviewTab('files')
+    const history = tasks.find((item) => item.id === taskId)?.messages.filter((message) => message.role === 'user').map((message) => message.text) ?? []
+    void applyRequest(taskId, trimmed, mode, history)
   }
 
   const setMode = (workMode: WorkMode) => patch({ workMode })
@@ -263,21 +603,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startInProject = ({ name, desc, path: folder, tags }: { name: string; desc: string; path?: string; tags: string[] }) => {
     const label = name.trim()
     const base = label.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project'
+    const existing = folder ? projects.find((item) => item.path === folder) : undefined
+    const id = existing?.id ?? (projects.some((item) => item.id === base) ? `${base}-${Date.now()}` : base)
     setProjects((current) => {
-      const existing = folder ? current.find((item) => item.path === folder) : undefined
-      if (existing) {
-        return current.map((item) => item.id === existing.id ? { ...item, name: label, desc, path: folder, time: '刚刚' } : item)
+      const match = folder ? current.find((item) => item.path === folder) : undefined
+      if (match) {
+        return current.map((item) => item.id === match.id ? { ...item, name: label, desc, path: folder, time: '刚刚' } : item)
       }
-      const id = current.some((item) => item.id === base) ? `${base}-${Date.now()}` : base
-      return [{ id, name: label, desc, tags, tasks: 0, time: '刚刚', path: folder }, ...current]
+      return [{ id, name: label, desc, tags, tasks: 0, time: '刚刚', path: folder }, ...current.filter((item) => item.id !== id)]
     })
     if (folder) patch({ workspaceDir: folder })
     setWorkspace(label)
     setNewTaskOpen(false)
     setComposer('')
-    go({ name: 'home' })
-    setComposerFocus((n) => n + 1)
+    setEditor(null)
+    setPreviewTab('files')
+    go({ name: 'project', id })
     notify(`任务将在 ${label} 中开始`)
+  }
+
+  const openProject = (id: string) => {
+    const project = projects.find((item) => item.id === id)
+    if (!project) return
+    if (project.path) patch({ workspaceDir: project.path })
+    setWorkspace(project.name)
+    setEditor(null)
+    setPreviewTab('files')
+    document.title = `${project.name} · vecarbon`
+    go({ name: 'project', id })
+  }
+
+  const openProjectWindow = (id: string) => {
+    if (!projects.some((item) => item.id === id)) return
+    if (window.vecarbon?.openProjectWindow) {
+      void window.vecarbon.openProjectWindow(id)
+      return
+    }
+    notify('在桌面应用里可以新开一个窗口')
+  }
+
+  const openStartWindow = () => {
+    if (window.vecarbon?.openStartWindow) {
+      void window.vecarbon.openStartWindow()
+      return
+    }
+    go({ name: 'start' })
   }
 
   const updateProvider = (id: string, partial: Partial<Provider>) => {
@@ -299,11 +669,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     patch({ providerId: id })
   }
 
-  const testProvider = (id: string) => {
+  const testProvider = async (id: string) => {
+    const provider = providers.find((item) => item.id === id)
+    if (!provider) return { ok: false, error: '没有找到这个服务。' }
+    let result: { ok: boolean; ms?: number; models?: string[]; error?: string }
+    try {
+      result = await probeConnection({ base: provider.base, secret: provider.secret, local: provider.local })
+    } catch {
+      result = { ok: false, error: '没有把这次请求发出去。' }
+    }
+    if (result.ok && result.models?.length) {
+      const models = result.models
+      const keep = models.includes(settings.defaultModel) ? settings.defaultModel : models.includes(provider.model) ? provider.model : models[0]
+      setProviders((current) => current.map((item) => item.id === id
+        ? { ...item, connected: true, status: item.local ? '本地服务 · 已连接' : '已连接', models, model: keep }
+        : item))
+      if (settings.providerId === id && settings.defaultModel !== keep) patch({ defaultModel: keep })
+      notify(provider.local ? '已连上本地模型' : '连接成功')
+      return { ok: true, ms: result.ms, models }
+    }
     setProviders((current) => current.map((item) => item.id === id
-      ? { ...item, connected: true, status: item.local ? '本地服务 · 已连接' : '已连接' }
+      ? { ...item, connected: false, status: item.local ? '本地服务 · 未连接' : '未连接' }
       : item))
-    notify(id === 'ollama' ? '已连上本地模型' : '连接成功')
+    const error = result.error || '没有连上。'
+    notify(error)
+    return { ok: false, ms: result.ms, error }
   }
 
   const addMcp = (name: string, command: string) => {
@@ -324,21 +714,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   const toggleSkill = (id: string) => {
-    setSkills((current) => current.map((skill) => skill.id === id ? { ...skill, on: !skill.on } : skill))
+    setSkills((current) => current.map((skill) => {
+      if (skill.id !== id) return skill
+      const on = !skill.on
+      skillFlags.current.set(id, on)
+      return { ...skill, on }
+    }))
   }
 
-  const addSkill = (name: string, desc: string) => {
+  const addSkill = (name: string, desc: string, body: string) => {
+    const title = name.trim()
+    const text = body.trim()
+    if (!title || !text) {
+      notify('先写上技能名称和具体做法')
+      return false
+    }
     const id = `skill-${Date.now()}`
+    skillFlags.current.set(id, true)
     setSkills((current) => [...current, {
       id,
-      name: name.trim() || '未命名技能',
-      desc: desc.trim() || '从本机导入的技能。',
+      name: title,
+      desc: desc.trim() || text.split('\n')[0].slice(0, 80),
       tags: '本地导入',
       icon: 'book',
       on: true,
       local: true,
+      handle: title.replace(/^@/, ''),
+      body: text,
+      source: 'local',
     }])
-    notify('技能已导入')
+    notify('技能已导入，对话里输入 @ 就能用')
+    return true
+  }
+
+  const removeSkill = (id: string) => {
+    skillFlags.current.delete(id)
+    setSkills((current) => current.filter((skill) => skill.id !== id || skill.source !== 'local'))
+    notify('已移除这个技能')
   }
 
   const chooseDirectory = async () => {
@@ -353,11 +765,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const clearLocal = () => {
     localStorage.removeItem(DATA_KEY)
     localStorage.removeItem(SETTINGS_KEY)
-    setTasks(seedTasks)
-    setProjects(seedProjects)
+    setTasks([])
+    setProjects([])
     setProviders(seedProviders)
     setMcp(seedMcp)
-    setSkills(seedSkills)
+    skillFlags.current = new Map()
+    setSkills(bundledSkills())
     setSettings(defaultSettings)
     notify('本地数据已清空')
     go({ name: 'home' })
@@ -405,14 +818,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     addMcp,
     toggleSkill,
     addSkill,
+    removeSkill,
     chooseDirectory,
     clearLocal,
     newTaskOpen,
     setNewTaskOpen,
     startInProject,
+    openProject,
+    openProjectWindow,
+    openStartWindow,
     sideView,
     setSideView,
     editor,
+    editorTick,
     openEditor: setEditor,
     closeEditor: () => setEditor(null),
   }
@@ -428,4 +846,10 @@ export function useStore() {
 
 export function openSettings(tab: SettingsTab): Route {
   return { name: 'settings', tab }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    window.location.reload()
+  })
 }

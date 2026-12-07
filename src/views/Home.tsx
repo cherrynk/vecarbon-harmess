@@ -3,6 +3,7 @@ import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
 import { useStore } from '../store'
 import { ModePicker } from './ModePicker'
+import { SkillField } from './SkillField'
 
 const starters = [
   { icon: 'code' as const, title: '构建一个应用', desc: '从需求到可运行的产品', prompt: '帮我搭建一个极简风格的个人作品集网站，使用 React 和 Tailwind CSS。需要有自我介绍、精选项目和联系方式。' },
@@ -32,20 +33,12 @@ export function Home() {
         <p className="lead">编写代码、整理文档、探索数据，让 vecarbon 帮你完成下一步。</p>
         <form className="composer" onSubmit={(event) => { event.preventDefault(); submit() }}>
           <strong>今天，你想完成什么？</strong>
-          <textarea
+          <SkillField
             ref={box}
             value={store.composer}
             placeholder={modePlaceholder(store.settings.workMode)}
-            onChange={(event) => store.setComposer(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Tab' && event.shiftKey) {
-                event.preventDefault()
-                store.cycleMode()
-              } else if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                submit()
-              }
-            }}
+            onChange={store.setComposer}
+            onSubmit={submit}
           />
           <div className="composer-bar">
             <ModePicker />
@@ -71,7 +64,7 @@ export function Home() {
         </div>
         <div className="recents">
           {store.projects.slice(0, 2).map((project) => (
-            <button key={project.id} type="button" onClick={() => store.go({ name: 'projects' })}>
+            <button key={project.id} type="button" onClick={() => store.openProject(project.id)}>
               <Icon name="folder" size={16} />
               {project.name}
               <small className="faint">{project.time}</small>

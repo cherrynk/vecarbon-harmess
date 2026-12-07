@@ -114,16 +114,19 @@ export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) 
     })
 
     term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown' || !event.metaKey) return true
+      if (event.type !== 'keydown') return true
       const key = event.key.toLowerCase()
-      if (key === 'c') {
+      const windows = window.vecarbon?.platform === 'win32'
+      const copy = windows ? event.ctrlKey && event.shiftKey && key === 'c' : event.metaKey && key === 'c'
+      const paste = windows ? event.ctrlKey && event.shiftKey && key === 'v' : event.metaKey && key === 'v'
+      if (copy) {
         if (term.hasSelection()) {
           void api.clipboardWrite(term.getSelection())
           term.clearSelection()
         }
         return false
       }
-      if (key === 'v') {
+      if (paste) {
         void api.clipboardRead().then((text) => {
           if (!cancelled && text) term.paste(text)
         })

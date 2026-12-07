@@ -1,0 +1,247 @@
+import type { WorkMode } from './data'
+
+export type FileChange = {
+  write: boolean
+  content: string
+  reply: string
+}
+
+function fileName(path: string) {
+  return path.split(/[/\\]/).pop() || path
+}
+
+function explainFile(path: string, content: string) {
+  const name = fileName(path)
+  const lines = content.split('\n')
+  const className = content.match(/\bclass\s+(\w+)/)?.[1]
+  const fields = [...content.matchAll(/\b(?:private|public|protected)\s+(?:static\s+)?(?:final\s+)?[\w.<>,[\]]+\s+(\w+)\s*[;=]/g)]
+    .map((match) => match[1])
+    .filter((item, index, list) => list.indexOf(item) === index)
+    .slice(0, 8)
+  const parts = [`看的是 ${name}，共 ${lines.length} 行。`]
+  if (className) parts.push(`类型是 ${className}。`)
+  if (fields.length) parts.push(`字段有 ${fields.join('、')}。`)
+  parts.push('要改的话，直接在左侧编辑后点保存，或者说把哪一段换成什么。')
+  return parts.join('')
+}
+
+export function mentionedFile(text: string) {
+  return text.match(/[\w$.-]+\.(?:java|kt|xml|yml|yaml|json|md|ts|tsx|js|jsx|py|vue|css|html|go|rs|sql)/i)?.[0] || ''
+}
+
+export function wantsSystemChange(text: string) {
+  return /系统功能|改系统|这个系统|系统里|页面|对话|扩展|宿主|工作台|侧栏|设置页/.test(text)
+}
+
+export function wantsProjectReview(text: string) {
+  return /review|代码审查|代码评审|审查|评审/i.test(text)
+}
+
+export function rankReviewFiles<T extends { rel: string }>(files: T[], instruction: string, limit = 8) {
+  const tokens = (instruction.toLowerCase().match(/[a-z][\w.-]{2,}/g) || []).filter((token) => token !== 'review')
+  const scoreOf = (rel: string) => {
+    const path = rel.replace(/\\/g, '/').toLowerCase()
+    let score = 0
+    if (/(^|\/)(pom\.xml|build\.gradle|build\.gradle\.kts|package\.json|go\.mod|cargo\.toml)$/.test(path)) score += 24
+    if (/application\.(java|kt|py|ts|go)$/.test(path)) score += 18
+    if (/application.*\.(yml|yaml)$/.test(path)) score += 16
+    if (/service(impl)?\.(java|kt|py|ts)$/.test(path)) score += 14
+    if (/controller\.(java|kt|py|ts)$/.test(path)) score += 12
+    if (/\/src\/main\//.test(path)) score += 6
+    if (/\/src\/test\//.test(path) || /(^|\/)未命名/.test(path) || /\.sql$/.test(path)) score -= 12
+    for (const token of tokens) if (path.includes(token)) score += 8
+    return score
+  }
+  return [...files].sort((a, b) => scoreOf(b.rel) - scoreOf(a.rel) || a.rel.localeCompare(b.rel, 'zh')).slice(0, limit)
+}
+
+export function rankProjectFiles<T extends { rel: string }>(files: T[], instruction: string, limit = 40) {
+  const tokens = instruction.toLowerCase().match(/[a-z][\w.-]{2,}/g) || []
+  const system = /系统|功能|对话|模型|扩展|页面|宿主/.test(instruction)
+  const scored = files.map((file) => {
+    const rel = file.rel.toLowerCase()
+    let score = 0
+    for (const token of tokens) if (rel.includes(token)) score += 4
+    if (system && /store\.tsx$|app\.tsx$|modeledit|extensions\.tsx$|settings\.tsx$|chatdock|filechange/.test(rel)) score += 3
+    return { file, score }
+  })
+  scored.sort((a, b) => b.score - a.score || a.file.rel.localeCompare(b.file.rel, 'zh'))
+  const matched = scored.filter((item) => item.score > 0).slice(0, limit)
+  return (matched.length ? matched : scored.slice(0, limit)).map((item) => item.file)
+}
+
+function hasCommentAbove(lines: string[], index: number) {
+  let look = index
+  while (look > 0 && lines[look - 1].trim().startsWith('@')) look -= 1
+  const previous = (lines[look - 1] || '').trim()
+  return previous.startsWith('//') || previous.startsWith('/*') || previous.startsWith('*') || previous.endsWith('*/')
+}
+
+function insertComment(next: string[], indent: string, label: string) {
+  let back = next.length
+  while (back > 0 && next[back - 1].trim().startsWith('@')) back -= 1
+  next.splice(back, 0, `${indent}/** ${label} */`)
+}
+
+const wordZh: Record<string, string> = {
+  agent: '智能体',
+  draft: '草稿',
+  conflict: '冲突',
+  exception: '异常',
+  id: '标识',
+  current: '当前',
+  revision: '修订号',
+  name: '名称',
+  user: '用户',
+  code: '编码',
+  message: '消息',
+  status: '状态',
+  type: '类型',
+  time: '时间',
+  date: '日期',
+  count: '数量',
+  list: '列表',
+  data: '数据',
+  result: '结果',
+  error: '错误',
+  request: '请求',
+  response: '响应',
+  service: '服务',
+  config: '配置',
+  value: '值',
+  key: '键',
+  item: '条目',
+  index: '序号',
+  path: '路径',
+  file: '文件',
+  content: '内容',
+  title: '标题',
+  description: '说明',
+  desc: '说明',
+}
+
+function phrase(name: string) {
+  const tokens = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+  const parts = tokens.map((token) => wordZh[token.toLowerCase()] || '')
+  return tokens.length && parts.every(Boolean) ? parts.join('') : ''
+}
+
+type Decl = { kind: 'class' | 'field' | 'method'; name: string; indent: string }
+
+function declarationOf(line: string): Decl | null {
+  const classLine = line.match(/^(\s*)(?:public\s+|private\s+|protected\s+)?(?:final\s+|abstract\s+|static\s+)*class\s+(\w+)/)
+  if (classLine) return { kind: 'class', name: classLine[2], indent: classLine[1] }
+  const fieldLine = line.match(/^(\s*)(?:private|public|protected)\s+(?:static\s+)?(?:final\s+)?[\w.<>,[\]]+\s+(\w+)\s*(?:=|;)/)
+  if (fieldLine && !line.includes('(')) return { kind: 'field', name: fieldLine[2], indent: fieldLine[1] }
+  const methodLine = line.match(/^(\s*)(?:public|protected|private)\s+(?:static\s+)?(?:final\s+)?(?:[\w.<>,[\]]+\s+)?(\w+)\s*\(/)
+  if (methodLine && !/\bclass\s/.test(line)) return { kind: 'method', name: methodLine[2], indent: methodLine[1] }
+  return null
+}
+
+function declarationAfter(lines: string[], index: number) {
+  let look = index + 1
+  while (look < lines.length && !lines[look].trim()) look += 1
+  while (look < lines.length && lines[look].trim().startsWith('@')) look += 1
+  return declarationOf(lines[look] || '')
+}
+
+function commentLabel(name: string, kind: Decl['kind'], className: string, chinese: boolean) {
+  if (!chinese) return name
+  const text = phrase(name)
+  if (kind === 'method' && className && name === className) return text ? `创建${text}` : '构造方法'
+  if (text) return text
+  if (kind === 'class') return '类说明'
+  if (kind === 'field') return '字段说明'
+  return '方法说明'
+}
+
+function addComments(content: string, path: string, chinese: boolean): FileChange {
+  const name = fileName(path)
+  const lines = content.split('\n')
+  const next: string[] = []
+  let changed = false
+  let rewritten = false
+  let className = ''
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    const own = declarationOf(line)
+    if (own?.kind === 'class') className = own.name
+    const doc = line.match(/^(\s*)\/\*\*\s*(.*?)\s*\*\/\s*$/)
+    if (doc && chinese) {
+      const decl = declarationAfter(lines, index)
+      if (decl) {
+        if (decl.kind === 'class') className = decl.name
+        const label = commentLabel(decl.name, decl.kind, className, true)
+        const updatedLine = `${doc[1]}/** ${label} */`
+        if (updatedLine !== line) {
+          changed = true
+          rewritten = true
+        }
+        next.push(updatedLine)
+        continue
+      }
+    }
+    if (own && !hasCommentAbove(lines, index)) {
+      insertComment(next, own.indent, commentLabel(own.name, own.kind, own.kind === 'class' ? own.name : className, chinese))
+      changed = true
+    }
+    next.push(line)
+  }
+  if (!changed) {
+    return { write: false, content, reply: chinese ? `${name} 里的注释已经是中文，没有再改。` : `${name} 里已经有注释，没有重复添加。` }
+  }
+  const updated = next.join('\n')
+  const reply = rewritten
+    ? `已把 ${name} 里的注释改成中文，并保存。`
+    : chinese
+      ? `已在 ${name} 里加上中文注释，并保存。`
+      : `已在 ${name} 里加上注释，并保存。`
+  return { write: true, content: content.endsWith('\n') && !updated.endsWith('\n') ? `${updated}\n` : updated, reply }
+}
+
+export function planFileChange(text: string, content: string, path: string, mode: WorkMode): FileChange {
+  const name = fileName(path)
+  const wantsComment = /注释/.test(text)
+  const wantsEdit = wantsComment || /改成|换成|替换|改为|删除|追加|加上|末尾/.test(text)
+  const wantsRead = /讲|解释|说明|是什么|看看|介绍|读一下|有什么/.test(text)
+  if (mode === 'ask' || (wantsRead && !wantsEdit)) {
+    return { write: false, content, reply: explainFile(path, content) }
+  }
+  if (wantsComment) return addComments(content, path, /中文|汉语/.test(text))
+  const replaced = text.match(/(?:把|将)\s*[「『"']?(.+?)[」』"']?\s*(?:改成|换成|替换成|改为)\s*[「『"']?(.+?)[」』"']?\s*$/)
+  if (replaced) {
+    const from = replaced[1].trim()
+    const to = replaced[2].trim()
+    if (!from || !content.includes(from)) {
+      return { write: false, content, reply: `${name} 里没有「${from}」，文件没有改。` }
+    }
+    return {
+      write: true,
+      content: content.split(from).join(to),
+      reply: `已在 ${name} 里把「${from}」改成「${to}」，并保存。`,
+    }
+  }
+  if (/删除/.test(text)) {
+    const needle = (text.match(/删除(?:包含|掉)?\s*[「『"']?(.+?)[」』"']?\s*$/)?.[1] || '').trim()
+    const next = content.split('\n').filter((line) => needle && !line.includes(needle)).join('\n')
+    if (!needle || next === content) {
+      return { write: false, content, reply: `${name} 里没有要删除的内容，文件没有改。` }
+    }
+    return { write: true, content: next.endsWith('\n') || content.endsWith('\n') ? `${next}\n` : next, reply: `已从 ${name} 删掉包含「${needle}」的行，并保存。` }
+  }
+  if (/追加|末尾|加上/.test(text)) {
+    const extra = (text.match(/(?:在文件末尾|在末尾|追加|加上)\s*[:：]?\s*([\s\S]+)$/)?.[1] || '').trim()
+    if (!extra) return { write: false, content, reply: `说一下要加进 ${name} 的内容。` }
+    const base = content.endsWith('\n') ? content : `${content}\n`
+    return { write: true, content: `${base}${extra}\n`, reply: `已写到 ${name} 末尾，并保存。` }
+  }
+  return {
+    write: false,
+    content,
+    reply: `${name} 已经打开，可以直接在左侧修改，改完点保存。要我改的话，说把哪一段换成什么。`,
+  }
+}

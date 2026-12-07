@@ -5,10 +5,18 @@ const path = require('path')
 const { StringDecoder } = require('string_decoder')
 
 const bridgePath = path.join(__dirname, 'pty_bridge.py')
+
+function bridgeFile() {
+  const marker = `${path.sep}app.asar${path.sep}`
+  const unpacked = bridgePath.replace(marker, `${path.sep}app.asar.unpacked${path.sep}`)
+  if (unpacked !== bridgePath && fs.existsSync(unpacked)) return unpacked
+  return bridgePath
+}
 const MAX_REPLAY = 180000
 
-/** @type {TerminalSession | null} */
-let active = null
+/** @type {Map<number, TerminalSession>} */
+const sessions = new Map()
+const boundSenders = new WeakSet()
 let nextId = 1
 
 /**
@@ -55,6 +63,21 @@ function pythonBin() {
   return 'python3'
 }
 
+function loadPty() {
+  try {
+    return require('node-pty')
+  } catch {
+    return null
+  }
+}
+
+function windowsShells() {
+  const shells = []
+  if (process.env.VECARBON_SHELL) shells.push(process.env.VECARBON_SHELL)
+  shells.push('powershell.exe', process.env.COMSPEC || 'cmd.exe')
+  return shells.filter(Boolean)
+}
+
 function send(sender, channel, payload) {
   if (!sender || sender.isDestroyed()) return
   sender.send(channel, payload)
@@ -95,14 +118,21 @@ function finish(session, code, message) {
 }
 
 function kill(session) {
-  if (!session || session.exitNotified) {
-    if (session?.proc && !session.exited) {
+  if (!session) return
+  if (session.exitNotified) {
+    if (session.pty) {
+      try { session.pty.kill() } catch { /* already gone */ }
+    } else if (session.proc && !session.exited) {
       try { session.proc.kill('SIGHUP') } catch { /* already gone */ }
     }
     return
   }
   session.exitNotified = true
   session.exited = true
+  if (session.pty) {
+    try { session.pty.kill() } catch { /* already gone */ }
+    return
+  }
   try { session.control?.end() } catch { /* pipe already closed */ }
   const proc = session.proc
   if (!proc) return
@@ -113,13 +143,13 @@ function kill(session) {
   proc.once('exit', () => clearTimeout(timer))
 }
 
-function createSession(sender, opts) {
+function blankSession(sender, opts) {
   const place = resolveDir(opts?.cwd)
   const size = sanitize(opts?.cols, opts?.rows)
-  /** @type {TerminalSession} */
-  const session = {
+  return {
     id: nextId++,
     proc: null,
+    pty: null,
     control: null,
     sender,
     replay: '',
@@ -133,17 +163,65 @@ function createSession(sender, opts) {
     exitNotified: false,
     code: null,
   }
+}
 
-  if (process.platform === 'win32') {
-    finish(session, 1, '\r\n当前终端只支持 macOS 和 Linux。\r\n')
+function watchExit(session, status) {
+  const line = status === 0
+    ? '\r\n\x1b[90m会话已结束\x1b[0m\r\n'
+    : `\r\n\x1b[90m会话已结束，退出码 ${status}\x1b[0m\r\n`
+  finish(session, status, line)
+}
+
+function createWindowsSession(sender, opts) {
+  const session = blankSession(sender, opts)
+  const pty = loadPty()
+  if (!pty) {
+    finish(session, 1, '\r\n没有加载到 Windows 终端组件。在项目目录执行 npm run rebuild:native 后重开。\r\n')
     return session
   }
-  if (!fs.existsSync(bridgePath)) {
+  let proc = null
+  let lastError = null
+  for (const shell of windowsShells()) {
+    const args = /powershell\.exe$|pwsh(\.exe)?$/i.test(shell) ? ['-NoLogo'] : []
+    try {
+      proc = pty.spawn(shell, args, {
+        name: 'xterm-256color',
+        cols: session.cols,
+        rows: session.rows,
+        cwd: session.cwd,
+        env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        useConpty: true,
+      })
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!proc) {
+    finish(session, 1, `\r\n无法启动终端：${lastError?.message || '没有可用的 shell'}\r\n`)
+    return session
+  }
+  session.pty = proc
+  proc.onData((data) => push(session, data))
+  proc.onExit(({ exitCode }) => watchExit(session, exitCode ?? 0))
+  return session
+}
+
+function createSession(sender, opts) {
+  if (process.platform === 'win32') return createWindowsSession(sender, opts)
+  const place = resolveDir(opts?.cwd)
+  const size = sanitize(opts?.cols, opts?.rows)
+  /** @type {TerminalSession} */
+  const session = blankSession(sender, opts)
+  session.cols = size.cols
+  session.rows = size.rows
+  const bridge = bridgeFile()
+  if (!fs.existsSync(bridge)) {
     finish(session, 1, '\r\n找不到终端桥接程序。\r\n')
     return session
   }
 
-  const proc = spawn(pythonBin(), ['-u', bridgePath], {
+  const proc = spawn(pythonBin(), ['-u', bridge], {
     cwd: place.cwd,
     env: {
       ...process.env,
@@ -172,58 +250,83 @@ function createSession(sender, opts) {
   proc.on('exit', (code) => {
     push(session, decodeOut.end())
     push(session, decodeErr.end())
-    const status = code ?? 0
-    const line = status === 0
-      ? '\r\n\x1b[90m会话已结束\x1b[0m\r\n'
-      : `\r\n\x1b[90m会话已结束，退出码 ${status}\x1b[0m\r\n`
-    finish(session, status, line)
+    watchExit(session, code ?? 0)
   })
   return session
 }
 
+function bindSender(sender) {
+  if (boundSenders.has(sender)) return
+  boundSenders.add(sender)
+  const senderId = sender.id
+  sender.once('destroyed', () => {
+    const current = sessions.get(senderId)
+    if (!current) return
+    sessions.delete(senderId)
+    kill(current)
+  })
+}
+
 function registerTerminal(ipcMain) {
   ipcMain.handle('terminal:attach', (event, opts) => {
-    if (!active || active.exited) active = createSession(event.sender, opts)
-    else active.sender = event.sender
+    bindSender(event.sender)
+    let session = sessions.get(event.sender.id)
+    if (!session || session.exited) {
+      session = createSession(event.sender, opts)
+      sessions.set(event.sender.id, session)
+    } else session.sender = event.sender
     const size = sanitize(opts?.cols, opts?.rows)
-    writeResize(active, size.cols, size.rows)
-    return snapshot(active)
+    writeResize(session, size.cols, size.rows)
+    return snapshot(session)
   })
 
   ipcMain.handle('terminal:restart', (event, opts) => {
-    if (active) kill(active)
-    active = createSession(event.sender, opts)
-    return snapshot(active)
+    bindSender(event.sender)
+    const previous = sessions.get(event.sender.id)
+    if (previous) kill(previous)
+    const session = createSession(event.sender, opts)
+    sessions.set(event.sender.id, session)
+    return snapshot(session)
   })
 
-  ipcMain.on('terminal:write', (_event, payload) => {
-    if (!active || active.exited || !active.proc?.stdin) return
-    if (!payload || payload.id !== active.id) return
+  ipcMain.on('terminal:write', (event, payload) => {
+    const session = sessions.get(event.sender.id)
+    if (!session || session.exited) return
+    if (!payload || payload.id !== session.id) return
     const data = String(payload.data ?? '').slice(0, 200000)
     if (!data) return
-    try { active.proc.stdin.write(data) } catch { /* shell already closed */ }
+    if (session.pty) {
+      try { session.pty.write(data) } catch { /* shell already closed */ }
+      return
+    }
+    if (!session.proc?.stdin) return
+    try { session.proc.stdin.write(data) } catch { /* shell already closed */ }
   })
 
-  ipcMain.on('terminal:resize', (_event, payload) => {
-    if (!active || payload?.id !== active.id) return
+  ipcMain.on('terminal:resize', (event, payload) => {
+    const session = sessions.get(event.sender.id)
+    if (!session || payload?.id !== session.id) return
     const size = sanitize(payload.cols, payload.rows)
-    writeResize(active, size.cols, size.rows)
+    writeResize(session, size.cols, size.rows)
   })
 }
 
 function writeResize(session, cols, rows) {
-  if (!session.control || session.exited) return
+  if (session.exited) return
   if (session.cols === cols && session.rows === rows) return
   session.cols = cols
   session.rows = rows
+  if (session.pty) {
+    try { session.pty.resize(cols, rows) } catch { /* shell already closed */ }
+    return
+  }
+  if (!session.control) return
   try { session.control.write(`${JSON.stringify({ cols, rows })}\n`) } catch { /* shell already closed */ }
 }
 
 function disposeTerminals() {
-  if (!active) return
-  const current = active
-  active = null
-  kill(current)
+  for (const session of sessions.values()) kill(session)
+  sessions.clear()
 }
 
 module.exports = { registerTerminal, disposeTerminals, resolveDir }
