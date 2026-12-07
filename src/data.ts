@@ -41,6 +41,7 @@ export type Task = {
   id: string
   title: string
   project: string
+  projectPath?: string
   createdAt: number
   status: 'done' | 'running'
   mode?: WorkMode

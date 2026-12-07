@@ -7,8 +7,9 @@ const { listDirectory, readText, writeText, fileAction } = require('./electron/f
 const { gitChanges } = require('./extension/gitstatus.cjs')
 const { makeDirectory } = require('./electron/projects.cjs')
 const { completeChat, probeProvider } = require('./electron/chat.cjs')
-const { appendSession, sessionMemory } = require('./electron/session.cjs')
+const { appendSession, bindProjectSession, latestProjectSession, sessionMemory } = require('./electron/session.cjs')
 const { handleExtensionHttp } = require('./electron/extensions.cjs')
+const { saveTerminalLog, readTerminalLog } = require('./electron/terminal.cjs')
 
 function devFiles() {
   return {
@@ -67,6 +68,23 @@ function devFiles() {
           })
           return
         }
+        if (req.method === 'POST' && url.pathname === '/session/bind') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { dir?: string; id?: string; title?: string }
+              send(bindProjectSession(body.dir, body.id, body.title))
+            } catch {
+              send({ ok: false, error: '没有按项目记下这次对话。' })
+            }
+          })
+          return
+        }
+        if (req.method === 'GET' && url.pathname === '/session/latest') {
+          send(latestProjectSession(url.searchParams.get('dir') || ''))
+          return
+        }
         if (req.method === 'POST' && url.pathname === '/session/append') {
           const chunks: Buffer[] = []
           req.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -122,6 +140,23 @@ function devFiles() {
                 send({ ok: false, error: '没有完成这项操作' })
               }
             })()
+          })
+          return
+        }
+        if (req.method === 'GET' && url.pathname === '/terminal-log') {
+          send(readTerminalLog(url.searchParams.get('file'), url.searchParams.get('start'), url.searchParams.get('end')))
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/terminal-log') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: string; content?: string }
+              send(saveTerminalLog(body.id, '', body.content ?? ''))
+            } catch {
+              send({ ok: false, error: '没有写下终端记录' })
+            }
           })
           return
         }

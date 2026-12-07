@@ -1,6 +1,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { expandUser } = require('./paths.cjs')
 
 const PLACEHOLDER = '正在把文件发给模型。'
 const BUDGET = 20000
@@ -204,9 +205,107 @@ function sessionMemory(id, messages, query) {
   return { ok: true, memory: projected.memory, hits: projected.hits || 0, compress: compressionPlan(read.events) }
 }
 
+function normDir(dir) {
+  const resolved = expandUser(dir).replace(/[\\/]+$/, '')
+  if (!resolved || resolved === path.parse(resolved).root) return ''
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function indexFile() {
+  return path.join(sessionsDir(), 'projects.json')
+}
+
+function readIndex() {
+  const file = indexFile()
+  if (!fs.existsSync(file)) return {}
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeIndex(index) {
+  fs.mkdirSync(sessionsDir(), { recursive: true })
+  fs.writeFileSync(indexFile(), JSON.stringify(index), 'utf8')
+}
+
+function titleFromEvents(events) {
+  const user = events.find((event) => event.t === 'user')
+  const text = String(user?.text || '').replace(/\s+/g, ' ').trim()
+  if (!text) return '上次的对话'
+  return text.length > 18 ? `${text.slice(0, 18)}…` : text
+}
+
+function messagesFromEvents(events) {
+  return events
+    .filter((event) => event.t === 'user' || event.t === 'assistant')
+    .map((event) => ({ role: event.t, text: event.text }))
+}
+
+function newestUnassigned(index) {
+  const used = new Set(Object.values(index).map((row) => row && row.id).filter(Boolean))
+  const dir = sessionsDir()
+  if (!fs.existsSync(dir)) return null
+  const ranked = fs.readdirSync(dir)
+    .filter((name) => /^t-[A-Za-z0-9_-]+\.jsonl$/.test(name))
+    .map((name) => {
+      const id = name.replace(/\.jsonl$/, '')
+      if (used.has(id) || !sessionFile(id)) return null
+      return { id, mtime: fs.statSync(path.join(dir, name)).mtimeMs }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.mtime - a.mtime)
+  return ranked[0] || null
+}
+
+function bindProjectSession(dir, id, title) {
+  const key = normDir(dir)
+  if (!key || !sessionFile(id)) return { ok: false, error: '项目或任务编号无效。' }
+  const index = readIndex()
+  const prev = index[key] && typeof index[key] === 'object' ? index[key] : {}
+  index[key] = {
+    id: String(id),
+    title: String(title || prev.title || '').slice(0, 80),
+    at: Date.now(),
+  }
+  writeIndex(index)
+  return { ok: true }
+}
+
+function latestProjectSession(dir) {
+  const key = normDir(dir)
+  if (!key) return { ok: false, error: '没有项目目录。' }
+  const index = readIndex()
+  let row = index[key] && index[key].id ? index[key] : null
+  if (!row) {
+    const found = newestUnassigned(index)
+    if (!found) return { ok: true, id: '', title: '', messages: [] }
+    const read = readEvents(found.id)
+    const events = read.ok ? read.events : []
+    const messages = messagesFromEvents(events)
+    if (!messages.length) return { ok: true, id: '', title: '', messages: [] }
+    row = { id: found.id, title: titleFromEvents(events), at: Date.now() }
+    index[key] = row
+    writeIndex(index)
+    return { ok: true, id: row.id, title: row.title, messages }
+  }
+  const read = readEvents(row.id)
+  if (!read.ok) return read
+  return {
+    ok: true,
+    id: row.id,
+    title: row.title || titleFromEvents(read.events),
+    messages: messagesFromEvents(read.events),
+  }
+}
+
 function registerSession(ipcMain) {
   ipcMain.handle('session-memory', (_event, id, messages) => sessionMemory(id, messages))
   ipcMain.handle('session-append', (_event, id, event) => appendSession(id, event))
+  ipcMain.handle('session-bind', (_event, dir, id, title) => bindProjectSession(dir, id, title))
+  ipcMain.handle('session-latest', (_event, dir) => latestProjectSession(dir))
 }
 
-module.exports = { appendSession, compressionPlan, projectSession, readEvents, registerSession, seedSession, sessionMemory }
+module.exports = { appendSession, bindProjectSession, compressionPlan, latestProjectSession, projectSession, readEvents, registerSession, seedSession, sessionMemory }

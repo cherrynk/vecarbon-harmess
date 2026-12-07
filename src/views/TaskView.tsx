@@ -3,9 +3,10 @@ import { modePlaceholder, workModes } from '../data'
 import { Icon } from '../icons'
 import { useStore } from '../store'
 import { CodePane } from './CodePane'
-import { FilePreview } from './FilePreview'
+import { AppPreview, FilePreview } from './FilePreview'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
+import { CiteText } from './CiteText'
 import { SkillField } from './SkillField'
 import { TerminalPane } from './TerminalPane'
 
@@ -44,7 +45,7 @@ export function TaskView({ id }: { id: string }) {
           {task.messages.map((message, index) => (
             <div key={index} className={`simple ${message.role}`}>
               {message.role === 'user'
-                ? <div className="bubble">{message.text}</div>
+                ? <div className="bubble"><CiteText text={message.text} /></div>
                 : (
                   <>
                     {message.steps && message.steps.length > 0 && (
@@ -94,11 +95,14 @@ export function TaskView({ id }: { id: string }) {
           <Tab id="preview" icon="preview" label="预览" />
           <Tab id="files" icon="file" label="代码" />
           <Tab id="terminal" icon="terminal" label="终端" />
-          <button className="icon-btn grow" type="button" aria-label="在新窗口打开" onClick={() => store.notify('预览保留在本窗口')}>
+          <button className="icon-btn grow" type="button" aria-label="在浏览器打开" onClick={() => {
+            if (store.livePreview) window.open(store.livePreview.url)
+            else store.notify('先启动项目，预览里才会有页面')
+          }}>
             <Icon name="external" size={15} />
           </button>
         </div>
-        {store.previewTab === 'preview' && (store.editor ? <FilePreview /> : <EmptyPreview project={task.project} />)}
+        {store.previewTab === 'preview' && (store.livePreview ? <AppPreview url={store.livePreview.url} title={store.livePreview.title} /> : store.editor ? <FilePreview /> : <EmptyPreview project={task.project} />)}
         {store.previewTab === 'files' && <CodePane />}
         <TerminalPane active={store.previewTab === 'terminal'} cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
       </aside>

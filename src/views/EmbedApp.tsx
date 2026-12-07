@@ -4,6 +4,7 @@ import { tellHost } from '../host'
 import { Icon } from '../icons'
 import { StoreProvider, useStore } from '../store'
 import { ModePicker } from './ModePicker'
+import { CiteText } from './CiteText'
 import { SkillField } from './SkillField'
 
 export function EmbedApp() {
@@ -133,7 +134,7 @@ function EmbedTask({ id }: { id: string }) {
         {task.messages.map((message, index) => (
           <div key={index} className={`simple ${message.role}`}>
             {message.role === 'user'
-              ? <div className="bubble">{message.text}</div>
+              ? <div className="bubble"><CiteText text={message.text} /></div>
               : (
                 <>
                   {message.steps && message.steps.length > 0 && (

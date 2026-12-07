@@ -334,6 +334,65 @@ export async function createFilesWithModel(input: {
   }
 }
 
+const projectEditPrompt = [
+  '你负责修改一个已有项目。用户没有打开单个文件，这次要求作用在整个项目上。',
+  '只输出要改的文件，可以重复多段，不要输出标记以外的文字。',
+  '<<<FILE 相对路径>>>',
+  '这个文件的完整新内容。不要用代码块包裹。',
+  '<<<END>>>',
+  '路径必须是用户消息里已经给出的相对路径。不要新建文件，不要写盘符，不要包含 .. 。',
+  '只改用户要求的部分，其余字符保持原样。',
+  '先在给出的源码里找到对应的类、组件或函数，再改它的功能或样式。',
+  '改样式时只动这个类的 className、style，或一起给出的 css。',
+  '用户要注释时，给组件、函数和关键逻辑加上中文注释，不要只重复标识符。',
+  '没必要改的文件不要输出。最多 8 个文件。',
+].join('\n')
+
+export async function editProjectWithModel(input: {
+  label: string
+  providerId: string
+  providers: Provider[]
+  instruction: string
+  memory: string
+  files: { rel: string; content: string }[]
+}): Promise<{ ok: boolean; files: { path: string; content: string }[]; reply: string; error?: string }> {
+  const chosen = modelTarget(input.label, input.providerId, input.providers)
+  if (!chosen.target) {
+    return { ok: false, files: [], reply: chosen.error || '还不能调用模型。', error: chosen.error }
+  }
+  const allowed = new Set(input.files.map((file) => file.rel.replace(/\\/g, '/').toLowerCase()))
+  const bundle = input.files.map((file) => `文件：${file.rel.replace(/\\/g, '/')}\n${file.content}`).join('\n\n')
+  try {
+    const result = await complete({
+      base: chosen.target.base,
+      secret: chosen.target.secret,
+      model: chosen.target.model,
+      messages: [
+        { role: 'system', content: projectEditPrompt },
+        {
+          role: 'user',
+          content: [
+            input.memory ? `下面是这次任务从日志重建的上下文。\n${input.memory}` : '',
+            `这次的要求：${input.instruction}`,
+            '下面是当前项目里的源文件。按要求改整个项目，只返回有改动的文件。',
+            bundle,
+          ].filter(Boolean).join('\n\n'),
+        },
+      ],
+    })
+    if (!result.ok || !result.text) {
+      return { ok: false, files: [], reply: result.error || `${input.label} 没有返回。`, error: result.error }
+    }
+    const files = parseCreatedFiles(result.text).filter((file) => allowed.has(file.path.toLowerCase()))
+    if (!files.length) {
+      return { ok: false, files: [], reply: '模型没有改这些源文件。', error: '没有文件' }
+    }
+    return { ok: true, files, reply: `已改 ${files.map((file) => file.path).join('、')}。` }
+  } catch {
+    return { ok: false, files: [], reply: `没有连上 ${input.label}。`, error: '没有连上' }
+  }
+}
+
 export async function editWithModel(input: {
   label: string
   providerId: string

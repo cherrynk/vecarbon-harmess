@@ -61,6 +61,18 @@ function kindOf(file: string) {
   return 'text'
 }
 
+export function AppPreview({ url, title }: { url: string; title: string }) {
+  return (
+    <div className="file-preview frame app-preview">
+      <div className="app-preview-bar">
+        <span>{title}</span>
+        <span className="app-preview-url" title={url}>{url}</span>
+      </div>
+      <iframe title={title} src={url} />
+    </div>
+  )
+}
+
 export function FilePreview() {
   const file = useStore().editor
   const live = useDraft()

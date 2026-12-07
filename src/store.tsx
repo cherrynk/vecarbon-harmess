@@ -16,12 +16,13 @@ import {
   type Task,
   type WorkMode,
 } from './data'
-import { draftSkill, mentionedFile, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, wantsConsoleRepair, wantsNewProject, wantsNewSkill, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
+import { devServerCommand, draftSkill, editableProjectFiles, matchedClasses, mentionedFile, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectSearchTerms, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, scoreProjectFile, wantsConsoleRepair, wantsNewProject, wantsNewSkill, wantsProjectEdit, wantsProjectReview, wantsProjectStart, wantsStyleEdit, wantsSystemChange } from './fileChange'
+import { citeLabel, expandTerminalCites, stripCites } from './terminalCite'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
 import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
-import { chooseProjectFile, createFilesWithModel, editWithModel, repairWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
-import { sessionAppend, sessionMemory } from './sessionLog'
+import { chooseProjectFile, createFilesWithModel, editProjectWithModel, editWithModel, repairWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
+import { sessionAppend, sessionBind, sessionLatest, sessionMemory } from './sessionLog'
 import { shortcutPlatformFromHost } from './platform'
 
 const SETTINGS_KEY = 'vecarbon-harmess-settings'
@@ -105,6 +106,8 @@ type Store = {
   terminalLaunch: { id: number; cwd: string; command: string } | null
   finishTerminalLaunch: (id: number) => void
   openTerminalAt: (cwd: string) => void
+  livePreview: { url: string; title: string } | null
+  projectChat: Task | null
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -130,11 +133,23 @@ function normalizeTask(raw: Partial<Task> & { id?: string }): Task | null {
     id: raw.id,
     title: raw.title,
     project: raw.project || '个人工作区',
+    projectPath: typeof raw.projectPath === 'string' ? raw.projectPath : undefined,
     createdAt,
     status: raw.status === 'running' ? 'running' : 'done',
     mode: raw.mode,
     messages: Array.isArray(raw.messages) ? raw.messages : [],
   }
+}
+
+function sameProject(left: string, right: string) {
+  const norm = (value: string) => value.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase()
+  return Boolean(left) && Boolean(right) && norm(left) === norm(right)
+}
+
+function newestTask(list: Task[], dir: string) {
+  return list
+    .filter((task) => task.projectPath && sameProject(task.projectPath, dir))
+    .sort((a, b) => b.createdAt - a.createdAt)[0] || null
 }
 
 function loadData(): Persisted {
@@ -153,6 +168,42 @@ function loadData(): Persisted {
   } catch {
     return empty
   }
+}
+
+async function reserveDevPort() {
+  if (!window.vecarbon?.freePort) return 5273
+  const port = await window.vecarbon.freePort(5273)
+  return port || 5273
+}
+
+function waitForDevUrl(port: number) {
+  return new Promise<string>((resolve) => {
+    const api = window.vecarbon
+    if (!api?.onTerminalData) {
+      resolve('')
+      return
+    }
+    let buf = ''
+    let settled = false
+    let timer = 0
+    let id = 0
+    const finish = (url: string) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      api.offTerminalData(id)
+      resolve(url)
+    }
+    timer = window.setTimeout(() => finish(''), 25000)
+    id = api.onTerminalData((event) => {
+      buf = `${buf}${event.data}`.slice(-8000)
+      const plain = buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      const urls = [...plain.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)/g)]
+      const hit = [...urls].reverse().find((item) => Number(item[1]) === port)
+      if (!hit) return
+      finish(hit[0].replace('://localhost', '://127.0.0.1').replace(/\/$/, ''))
+    })
+  })
 }
 
 async function commandWithNode(command: string) {
@@ -194,6 +245,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [editor, setEditor] = useState<{ root: string; path: string; untitled?: boolean; content?: string } | null>(null)
   const [editorTick, setEditorTick] = useState(0)
   const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string } | null>(null)
+  const [livePreview, setLivePreview] = useState<{ url: string; title: string } | null>(null)
   const launched = useRef(false)
 
   useEffect(() => {
@@ -266,6 +318,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer)
   }, [toast])
 
+  const tasksRef = useRef(tasks)
+  tasksRef.current = tasks
+  const restored = useRef(false)
+  useEffect(() => {
+    if (launchStart || restored.current) return
+    if (route.name === 'splash' || route.name === 'start' || route.name === 'settings') return
+    const dir = settings.workspaceDir
+    if (!dir) return
+    restored.current = true
+    const open = (id: string) => {
+      setRoute((current) => current.name === 'home' || current.name === 'projects' ? { name: 'task', id } : current)
+    }
+    const local = newestTask(tasksRef.current, dir)
+    if (local) {
+      void sessionBind(dir, local.id, local.title)
+      open(local.id)
+      return
+    }
+    const legacy = [...tasksRef.current].filter((task) => !task.projectPath).sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (legacy) {
+      setTasks((current) => current.map((task) => task.id === legacy.id ? { ...task, projectPath: dir } : task))
+      void sessionBind(dir, legacy.id, legacy.title)
+      open(legacy.id)
+      return
+    }
+    void sessionLatest(dir).then((saved) => {
+      if (!saved.ok || !saved.id || !saved.messages?.length) return
+      const fromId = /^t-(\d{10,})$/.exec(saved.id)
+      const task: Task = {
+        id: saved.id,
+        title: saved.title || '上次的对话',
+        project: '个人工作区',
+        projectPath: dir,
+        createdAt: fromId ? Number(fromId[1]) : Date.now(),
+        status: 'done',
+        messages: saved.messages.map((message) => ({ role: message.role, text: message.text })),
+      }
+      setTasks((current) => current.some((item) => item.id === task.id) ? current : [task, ...current])
+      open(task.id)
+    })
+  }, [launchStart, route.name, settings.workspaceDir])
+
   useEffect(() => {
     let cancel = false
     const load = async () => {
@@ -298,12 +392,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return
     }
     const id = `t-${Date.now()}`
-    const title = text.length > 18 ? `${text.slice(0, 18)}…` : text
+    const titled = citeLabel(text)
+    const source = stripCites(text).trim() || text
+    const title = titled || (source.length > 18 ? `${source.slice(0, 18)}…` : source)
     const mode = settings.workMode
     const task: Task = {
       id,
       title,
       project: workspace,
+      projectPath: settings.workspaceDir || undefined,
       createdAt: Date.now(),
       mode,
       status: mode === 'ask' || mode === 'agent' ? 'done' : 'running',
@@ -313,6 +410,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ],
     }
     setTasks((current) => [task, ...current])
+    if (settings.workspaceDir) void sessionBind(settings.workspaceDir, id, title)
     setComposer('')
     setPreviewTab('files')
     go({ name: 'task', id })
@@ -412,6 +510,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const rememberTurn = async (taskId: string, instruction: string, reply: string, file?: string, wrote?: boolean) => {
     await sessionAppend(taskId, { t: 'user', text: instruction })
     await sessionAppend(taskId, { t: 'assistant', text: reply, file, wrote })
+    const dir = settings.workspaceDir
+    const title = tasksRef.current.find((task) => task.id === taskId)?.title || ''
+    if (dir) void sessionBind(dir, taskId, title)
   }
 
   const applyRequest = async (taskId: string, text: string, mode: WorkMode, history: string[]) => {
@@ -428,6 +529,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         && !asksChange
         && history.some((item) => /注释/.test(item))
       instruction = commentFollowUp ? `${text}\n给这个文件加注释` : text
+      const unfolded = await expandTerminalCites(instruction)
+      if (unfolded !== instruction) {
+        instruction = unfolded
+        steps.push('已展开终端引用，按记录里的那段输出处理。')
+      }
       const expanded = expandSkills(instruction, skills)
       if (expanded.names.length) {
         instruction = expanded.text
@@ -471,6 +577,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         replaceAssistant(taskId, reply, steps)
         return
       }
+      if (wantsProjectStart(instruction) && wantsProjectEdit(text)) {
+        const edited = await editWholeProject(instruction, mode, memory, steps)
+        reply = edited.reply
+        fileName = edited.fileName
+        wrote = edited.wrote
+        const started = await startOpenedProject(instruction, steps, edited.path)
+        reply = `${reply} ${started}`
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       if (wantsProjectStart(instruction)) {
         reply = await startOpenedProject(instruction, steps)
         replaceAssistant(taskId, reply, steps)
@@ -501,6 +617,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         replaceAssistant(taskId, reply, steps)
         return
       }
+      const opened = editor && !editor.untitled ? editor : null
+      if (!hinted && !projectReview && !systemChange && !opened && wantsProjectEdit(text)) {
+        const edited = await editWholeProject(instruction, mode, memory, steps)
+        reply = edited.reply
+        fileName = edited.fileName
+        wrote = edited.wrote
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       if (hinted) steps.push(`按文件名在当前项目里找 ${hinted}。`)
       else if (systemChange) steps.push('这句话没有指定文件，按系统功能在项目源码里选要改的文件。')
       else steps.push('这句话里没有文件名，接着看有没有已经打开的文件。')
@@ -508,7 +633,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ? await resolveFile(hinted)
         : systemChange
           ? await chooseSystemFile(instruction, steps)
-          : (editor && !editor.untitled ? editor : null)
+          : opened
       if (!file) {
         steps.push(hinted ? `没有找到 ${hinted}。` : systemChange ? '没有选定要改的源文件，只让模型说明。' : '没有打开的文件。')
         const outcome = await finishWithModel(taskId, instruction, mode, memory, hinted, '', steps)
@@ -707,45 +832,160 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return { reply: outcome.reply, fileName, wrote }
   }
 
-  const startOpenedProject = async (instruction: string, steps: string[]) => {
+  const startOpenedProject = async (instruction: string, steps: string[], hintPath = '') => {
     steps.push('启动项目看的是资源管理器里的目录，不需要先打开文件。')
-    const listed = await visibleProject()
-    if (!listed?.root || !listed.entries) {
+    const root = settings.workspaceDir || editor?.root || await localFiles.appRoot()
+    if (!root) {
       steps.push('没有读到项目目录。')
       return '没有读到当前项目目录，所以没有启动。'
     }
-    const folder = listed.root.split(/[/\\]/).filter(Boolean).pop() || listed.root
-    const pkg = listed.entries.find((entry) => entry.kind === 'file' && entry.name === 'package.json')
-    if (!pkg) {
-      steps.push(`${folder} 根目录没有 package.json。`)
-      return `看的是 ${folder}，根目录没有 package.json，所以没有执行启动命令。`
+    const files = await listProjectFiles(root, 400)
+    const packages = files.filter((file) => /(^|\/)package\.json$/i.test(file.rel.replace(/\\/g, '/')))
+    const windows = window.vecarbon?.platform === 'win32'
+    const runnable: { dir: string; folder: string; shown: string; script: string }[] = []
+    for (const pkg of packages) {
+      const loaded = await localFiles.read(pkg.root, pkg.path)
+      if (!loaded.ok || !loaded.content) continue
+      let scripts: Record<string, string> = {}
+      try {
+        scripts = (JSON.parse(loaded.content) as { scripts?: Record<string, string> }).scripts || {}
+      } catch {
+        continue
+      }
+      const shown = projectStartCommand(scripts, instruction, windows)
+      if (!shown) continue
+      const key = shown.match(/run ([\w:-]+)/i)?.[1] || ''
+      const dir = pkg.path.replace(/[/\\]package\.json$/i, '')
+      runnable.push({ dir, folder: dir.split(/[/\\]/).filter(Boolean).pop() || dir, shown, script: scripts[key] || '' })
     }
-    const loaded = await localFiles.read(listed.root, pkg.path)
-    if (!loaded.ok || !loaded.content) {
-      steps.push('package.json 没有读出来。')
-      return '找到了 package.json，但没有读出来，所以没有启动。'
+    if (!runnable.length) {
+      const folder = root.split(/[/\\]/).filter(Boolean).pop() || root
+      steps.push(`${folder} 里面没有可启动的 package.json。`)
+      return `看的是 ${folder}，里面没有可启动的 package.json，所以没有执行启动命令。`
     }
-    let scripts: Record<string, string> = {}
-    try {
-      scripts = (JSON.parse(loaded.content) as { scripts?: Record<string, string> }).scripts || {}
-    } catch {
-      steps.push('package.json 不是合法的 JSON。')
-      return 'package.json 解析失败，所以没有启动。'
-    }
-    const shown = projectStartCommand(scripts, instruction, window.vecarbon?.platform === 'win32')
-    const command = await commandWithNode(shown || '')
-    if (!command) {
-      steps.push('package.json 里没有 dev、start 或 serve。')
-      return `${folder} 的 package.json 里没有 dev、start 或 serve，所以没有执行。`
-    }
+    const hint = hintPath.replace(/\\/g, '/').toLowerCase()
+    const ranked = runnable.map((item) => {
+      const dir = item.dir.replace(/\\/g, '/').toLowerCase()
+      const containsHint = Boolean(hint) && (hint === dir || hint.startsWith(`${dir}/`))
+      const srcCount = files.filter((file) => {
+        const path = file.path.replace(/\\/g, '/').toLowerCase()
+        return path.startsWith(`${dir}/`) && /\/src\//i.test(path)
+      }).length
+      return { ...item, containsHint, srcCount }
+    }).sort((a, b) => Number(b.containsHint) - Number(a.containsHint) || b.srcCount - a.srcCount || b.dir.length - a.dir.length)
+    const chosen = ranked[0]
     if (!window.vecarbon?.terminalWrite) {
-      steps.push(`启动命令是 ${shown}，当前窗口没有终端。`)
-      return `启动命令是 ${shown}，要在桌面应用的终端里执行。`
+      steps.push(`启动命令是 ${chosen.shown}，当前窗口没有终端。`)
+      return `启动命令是 ${chosen.shown}，要在桌面应用的终端里执行。`
     }
-    steps.push(`在 ${folder} 执行 ${shown}。`)
-    setTerminalLaunch({ id: Date.now(), cwd: listed.root, command })
+    const port = await reserveDevPort()
+    const launched = devServerCommand(chosen.shown, chosen.script, port, windows)
+    const command = await commandWithNode(launched)
+    steps.push(`在 ${chosen.folder} 找到 package.json，执行 ${chosen.shown}，页面端口 ${port}。`)
+    const ready = waitForDevUrl(port)
+    setTerminalLaunch({ id: Date.now(), cwd: chosen.dir, command })
     setPreviewTab('terminal')
-    return `已在终端启动 ${folder}：${shown}`
+    const url = await ready
+    if (!url) {
+      steps.push('终端里还没有出现这个端口的页面地址，预览没有切换。')
+      return `已在终端执行 ${chosen.shown}。页面地址还没出现，所以没有打开预览。`
+    }
+    setLivePreview({ url, title: chosen.folder })
+    setPreviewTab('preview')
+    if (window.vecarbon?.openLocal) void window.vecarbon.openLocal(url)
+    steps.push(`页面已起来，预览和浏览器都打开 ${url}。`)
+    return `已启动 ${chosen.folder}，已打开 ${url}`
+  }
+
+  const editWholeProject = async (instruction: string, mode: WorkMode, memory: string, steps: string[]) => {
+    const none = { reply: '', fileName: '', wrote: false, path: '' }
+    steps.push('没有打开的文件，按整个当前项目来改。')
+    if (mode !== 'agent') {
+      steps.push('当前模式不写入文件。')
+      return { ...none, reply: '当前模式只说明。换成 Agent 后再发一次，就会改当前项目里的源文件。' }
+    }
+    const root = settings.workspaceDir || editor?.root || await localFiles.appRoot()
+    if (!root) return { ...none, reply: '还没有工作区，所以没有改。' }
+    const listed = editableProjectFiles(await listProjectFiles(root), 40)
+    if (!listed.length) return { ...none, reply: '当前项目里没有读到可改的源码。' }
+    const terms = projectSearchTerms(instruction)
+    if (terms.length) steps.push(`在项目源码里检索：${terms.join('、')}。`)
+    const ranked: { rel: string; content: string; root: string; path: string; score: number; classes: string[] }[] = []
+    for (const file of listed) {
+      const loaded = await localFiles.read(file.root, file.path)
+      if (!loaded.ok || loaded.content == null || loaded.binary || loaded.content.length > 20000) continue
+      const rel = file.rel.replace(/\\/g, '/')
+      ranked.push({
+        rel,
+        content: loaded.content,
+        root: file.root,
+        path: file.path,
+        score: scoreProjectFile(rel, loaded.content, terms),
+        classes: matchedClasses(loaded.content, terms),
+      })
+    }
+    if (!ranked.length) return { ...none, reply: '源文件太大或没有读出来，所以没有改。' }
+    const hits = ranked.filter((item) => item.score > 0).sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel, 'zh'))
+    const pool = hits.length ? hits : ranked
+    const chosen = pool.slice(0, 6)
+    if (wantsStyleEdit(instruction)) {
+      for (const item of ranked) {
+        if (chosen.length >= 8 || !/\.(css|scss)$/i.test(item.rel) || chosen.some((file) => file.path === item.path)) continue
+        if (item.score > 0 || /(?:^|\/)index\.(css|scss)$/i.test(item.rel)) chosen.push(item)
+      }
+    }
+    const picked: { rel: string; content: string; root: string; path: string }[] = []
+    let total = 0
+    for (const file of chosen) {
+      if (total + file.content.length > 60000) break
+      total += file.content.length
+      picked.push(file)
+    }
+    if (!picked.length) return { ...none, reply: '源文件太大或没有读出来，所以没有改。' }
+    const classes = [...new Set(picked.flatMap((file) => matchedClasses(file.content, terms)))]
+    if (hits.length && classes.length) steps.push(`定位到 ${classes.join('、')}，在 ${picked.map((file) => file.rel).join('、')}。`)
+    else if (hits.length) steps.push(`检索命中 ${picked.map((file) => file.rel).join('、')}。`)
+    else steps.push('源码里没有对上的类名，改为看主要页面文件。')
+    steps.push(`发给模型的是 ${picked.map((file) => file.rel).join('、')}。`)
+    const outcome = await editProjectWithModel({
+      label: settings.defaultModel,
+      providerId: settings.providerId,
+      providers,
+      instruction,
+      memory,
+      files: picked.map((file) => ({ rel: file.rel, content: file.content })),
+    })
+    if (!outcome.ok || !outcome.files.length) {
+      steps.push(outcome.reply)
+      return { ...none, reply: outcome.reply }
+    }
+    const known = new Map(picked.map((file) => [file.rel.toLowerCase(), file]))
+    const findTarget = (rel: string) => {
+      const key = rel.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase()
+      const direct = known.get(key)
+      if (direct) return direct
+      const hits = [...known.values()].filter((item) => item.rel.toLowerCase().endsWith(`/${key}`))
+      return hits.length === 1 ? hits[0] : null
+    }
+    const written: string[] = []
+    for (const file of outcome.files) {
+      const target = findTarget(file.path)
+      if (!target || target.content === file.content) continue
+      const saved = await localFiles.write(target.root, target.path, file.content)
+      if (saved.ok) written.push(target.rel)
+      else steps.push(`${target.rel} 没有写入：${saved.error || '保存失败'}`)
+    }
+    if (!written.length) return { ...none, reply: '模型没有改这些源文件。' }
+    const classFile = picked.find((file) => file.rel && matchedClasses(file.content, terms).length)?.rel
+    const main = written.find((item) => item === classFile) || written.find((item) => /(?:^|\/)App\.(vue|tsx|jsx|svelte)$/i.test(item)) || written[0]
+    const openedFile = known.get(main.toLowerCase())
+    if (openedFile) {
+      setEditor({ root: openedFile.root, path: openedFile.path })
+      setEditorTick((n) => n + 1)
+      setPreviewTab('files')
+    }
+    steps.push(`已改 ${written.join('、')}。`)
+    return { reply: `已按整个项目改了 ${written.join('、')}。`, fileName: main.split('/').pop() || main, wrote: true, path: openedFile?.path || '' }
   }
 
   const finishWithModel = async (taskId: string, text: string, mode: WorkMode, memory: string, fileName: string, content: string, steps: string[]) => {
@@ -1095,6 +1335,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     openEditor: setEditor,
     closeEditor: () => setEditor(null),
     terminalLaunch,
+    livePreview,
+    projectChat: newestTask(tasks, settings.workspaceDir),
     finishTerminalLaunch: (id: number) => setTerminalLaunch((current) => current?.id === id ? null : current),
     openTerminalAt: (cwd: string) => {
       setTerminalLaunch({ id: Date.now(), cwd, command: '' })

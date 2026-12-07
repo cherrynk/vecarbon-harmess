@@ -90,6 +90,13 @@ registerChat(ipcMain)
 registerSession(ipcMain)
 registerExtensions(ipcMain)
 
+ipcMain.handle('app:open-local', async (_event, url) => {
+  const href = String(url || '')
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(href)) return false
+  await shell.openExternal(href)
+  return true
+})
+
 ipcMain.handle('clipboard:write', (_event, text) => {
   clipboard.writeText(String(text ?? ''))
 })

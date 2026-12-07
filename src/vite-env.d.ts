@@ -110,6 +110,8 @@ declare global {
       probeProvider: (payload: { base: string; secret: string; local?: boolean }) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
       sessionMemory: (id: string, messages: { role: 'user' | 'assistant'; text: string }[], query?: string) => Promise<{ ok: boolean; memory?: string; hits?: number; compress?: { source: string; upto: number } | null; error?: string }>
       sessionAppend: (id: string, event: { t: 'user' | 'assistant' | 'summary'; text: string; file?: string; wrote?: boolean; upto?: number }) => Promise<{ ok: boolean; error?: string }>
+      sessionBind: (dir: string, id: string, title?: string) => Promise<{ ok: boolean; error?: string }>
+      sessionLatest: (dir: string) => Promise<{ ok: boolean; id?: string; title?: string; messages?: { role: 'user' | 'assistant'; text: string }[]; error?: string }>
       extensionsList: () => Promise<ExtensionListResult>
       extensionsSearch: (query: string) => Promise<{ ok: boolean; results?: GalleryExtension[]; error?: string }>
       extensionsInstall: (publisher: string, name: string, workspace?: string) => Promise<ExtensionListResult>
@@ -127,6 +129,8 @@ declare global {
       setOpenAtLogin: (open: boolean) => Promise<boolean>
       setKeepRunning: (value: boolean) => Promise<void>
       nodeBin: () => Promise<string>
+      freePort: (start?: number) => Promise<number>
+      openLocal: (url: string) => Promise<boolean>
       terminalAttach: (opts: TerminalAttachOptions) => Promise<TerminalSessionInfo>
       terminalRestart: (opts: TerminalAttachOptions) => Promise<TerminalSessionInfo>
       terminalWrite: (id: number, data: string) => void
@@ -135,6 +139,8 @@ declare global {
       offTerminalData: (id: number) => void
       onTerminalExit: (callback: (event: TerminalExitEvent) => void) => number
       offTerminalExit: (id: number) => void
+      saveTerminalLog: (id: string, cwd: string, text: string) => Promise<{ ok: boolean; path?: string; error?: string }>
+      readTerminalLog: (file: string, start: number, end: number) => Promise<{ ok: boolean; text?: string; error?: string }>
       clipboardWrite: (text: string) => Promise<void>
       clipboardRead: () => Promise<string>
       setTitleBarOverlay?: (payload: { color: string; symbolColor: string }) => Promise<void>

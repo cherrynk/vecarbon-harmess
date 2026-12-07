@@ -37,6 +37,83 @@ export function wantsProjectReview(text: string) {
   return /review|代码审查|代码评审|审查|评审/i.test(text)
 }
 
+export function wantsProjectEdit(text: string) {
+  return /注释|改成|换成|替换|改为|删除|追加|加上|加点|加一点|末尾|重构|优化|补上|改一下|修改|调整|整理|改一个|改个|加一个|加个|做一个|做个|(?:改|做|加|实现|新增|完善).{0,8}功能/.test(text)
+}
+
+const searchStop = new Set(['一个', '功能', '帮我', '一下', '这个', '那个', '当前', '项目', '代码', '样式', '改成', '换成', '改为', '修改', '调整', '可以', '什么', '怎么', '不要', '整个', '源码', '对应', '找到', '颜色', '外观'])
+
+export function projectSearchTerms(text: string) {
+  const terms: string[] = []
+  const push = (value: string) => {
+    const term = value.trim()
+    if (term.length < 2 || searchStop.has(term) || terms.some((item) => item.toLowerCase() === term.toLowerCase())) return
+    terms.push(term)
+  }
+  for (const quoted of text.matchAll(/["'「]([^"'」]{2,40})["'」]/g)) push(quoted[1])
+  for (const name of text.matchAll(/\b[A-Z][A-Za-z0-9_]{1,40}\b/g)) push(name[0])
+  for (const name of text.matchAll(/\b[a-z][A-Za-z0-9_]{2,40}\b/g)) {
+    if (/^(the|and|for|with|this|that|from|class|function|const|return|export|import|style|react|true|false)$/i.test(name[0])) continue
+    push(name[0])
+  }
+  const cleaned = text.replace(/帮我|请把|请|把|给|将|一下|一个|功能|改成|换成|改为|修改|调整|做成|做个|加个|加上|改一下|可以|吗/g, ' ')
+  for (const chunk of cleaned.match(/[\u4e00-\u9fff]{2,8}/g) || []) push(chunk)
+  return terms.slice(0, 8)
+}
+
+export function wantsStyleEdit(text: string) {
+  return /样式|颜色|外观|字号|字体|布局|边距|圆角|按钮|背景|宽度|高度|色调|配色|蓝色|css/i.test(text)
+}
+
+export function matchedClasses(content: string, terms: string[]) {
+  const names = new Set<string>()
+  for (const pattern of [
+    /\bclass\s+([A-Za-z_]\w*)/g,
+    /\bfunction\s+([A-Za-z_]\w*)/g,
+    /\b(?:const|let|var)\s+([A-Z][A-Za-z0-9_]*)\s*=/g,
+    /\bexport\s+default\s+function\s+([A-Za-z_]\w*)/g,
+  ]) {
+    for (const match of content.matchAll(pattern)) names.add(match[1])
+  }
+  if (!terms.length) return []
+  return [...names].filter((name) => terms.some((term) => {
+    const left = name.toLowerCase()
+    const right = term.toLowerCase()
+    return left.includes(right) || right.includes(left)
+  }))
+}
+
+export function scoreProjectFile(rel: string, content: string, terms: string[]) {
+  if (!terms.length) return 0
+  const path = rel.replace(/\\/g, '/').toLowerCase()
+  let score = 0
+  for (const term of terms) {
+    const needle = term.toLowerCase()
+    if (path.includes(needle)) score += 14
+    if (matchedClasses(content, [term]).length) score += 36
+    if (content.includes(term)) score += 10
+    else if (content.toLowerCase().includes(needle)) score += 6
+  }
+  return score
+}
+
+const editableExt = /\.(?:vue|tsx|jsx|ts|js|css|html|py|java|kt|go|rs|svelte)$/i
+
+export function editableProjectFiles<T extends { rel: string }>(files: T[], limit = 8) {
+  const code = files.filter((file) => editableExt.test(file.rel) && !/\.min\.js$/i.test(file.rel))
+  const score = (rel: string) => {
+    const path = rel.replace(/\\/g, '/').toLowerCase()
+    let n = 12 - path.split('/').length
+    if (/(^|\/)src\//.test(path)) n += 8
+    if (/(^|\/)app\.(vue|tsx|jsx|svelte)$/.test(path)) n += 20
+    if (/(^|\/)main\.(tsx|ts|jsx|js)$/.test(path)) n += 12
+    if (/(^|\/)(pages|components|views)\//.test(path)) n += 6
+    if (/\.(css|html)$/.test(path)) n -= 2
+    return n
+  }
+  return [...code].sort((a, b) => score(b.rel) - score(a.rel) || a.rel.localeCompare(b.rel, 'zh')).slice(0, limit)
+}
+
 export function wantsNewProject(text: string) {
   return /搭建|构建一个|构建新项目|新建(?:一个)?(?:项目|网站|应用)|创建(?:一个)?(?:项目|网站|应用)|从零/.test(text)
 }
@@ -76,6 +153,12 @@ export function newProjectFolder(text: string) {
 }
 
 const consoleError = /CommandNotFoundException|FullyQualifiedErrorId|无法将.+识别为|不是内部或外部命令|is not recognized|npm ERR!|ENOENT|Traceback \(most recent|SyntaxError|Cannot find module|Module not found|error TS\d+/i
+
+export function looksLikeConsoleDump(text: string) {
+  const body = text.trim()
+  if (!body || (body.length < 80 && !body.includes('\n'))) return false
+  return consoleError.test(body)
+}
 
 export function wantsConsoleRepair(text: string) {
   if (!consoleError.test(text)) return false
@@ -141,6 +224,17 @@ export function projectStartCommand(scripts: Record<string, string> | undefined,
   if (named && scripts?.[named]) return `${npm} run ${named}`
   const key = ['dev', 'start', 'serve'].find((item) => Boolean(scripts?.[item]))
   return key ? `${npm} run ${key}` : ''
+}
+
+export function devServerCommand(shown: string, script: string, port: number, windows: boolean) {
+  if (!shown || !port) return shown
+  const body = script.toLowerCase()
+  const env = windows ? `$env:PORT='${port}'; $env:BROWSER='none'; ` : `PORT='${port}' BROWSER=none `
+  if (/\bvite\b|webpack-dev-server|webpack serve/.test(body)) {
+    return `${env}${shown} -- --host 127.0.0.1 --port ${port} --strictPort`
+  }
+  if (/\bnext\b/.test(body)) return `${env}${shown} -- --hostname 127.0.0.1 --port ${port}`
+  return `${env}${shown}`
 }
 
 export function rankReviewFiles<T extends { rel: string }>(files: T[], instruction: string, limit = 8) {

@@ -445,6 +445,12 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .file-preview { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; background: var(--surface); }
 .file-preview.frame { padding: 0; display: flex; }
 .file-preview.frame iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
+.app-preview { flex-direction: column; }
+.app-preview-bar {
+  display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px;
+  border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; flex: none;
+}
+.app-preview-url { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview.md h1 { font-size: 22px; margin: 0 0 10px; }
 .file-preview.md h2 { font-size: 18px; margin: 14px 0 8px; }
 .file-preview.md h3 { font-size: 15px; margin: 12px 0 6px; }
@@ -736,6 +742,25 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .mention-pop button.on, .mention-pop button:hover { background: var(--accent-2); }
 .mention-pop b { font-size: 13px; color: var(--accent-ink); }
 .mention-pop small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.cite-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.cite-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  width: fit-content;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.cite-chip > span { overflow-wrap: anywhere; text-align: left; }
+.cite-chip button { border: 0; background: transparent; color: var(--muted); padding: 0 2px; }
+.cite-plain { white-space: pre-wrap; }
+.bubble .cite-chip { margin: 2px 0; }
 .composer strong { display: block; font-size: 15px; margin-bottom: 6px; }
 .composer textarea, .searchline input {
   width: 100%;

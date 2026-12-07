@@ -23,3 +23,20 @@ export async function sessionAppend(id: string, event: { t: 'user' | 'assistant'
   if (import.meta.env.DEV) return post('/__vecarbon/session/append', { id, event })
   return { ok: false, error: '当前窗口还不能保存任务日志。' }
 }
+
+export async function sessionBind(dir: string, id: string, title = '') {
+  if (!dir || !id) return { ok: false, error: '没有项目目录。' }
+  if (window.vecarbon?.sessionBind) return window.vecarbon.sessionBind(dir, id, title)
+  if (import.meta.env.DEV) return post('/__vecarbon/session/bind', { dir, id, title })
+  return { ok: false, error: '当前窗口还不能按项目记住对话。' }
+}
+
+export async function sessionLatest(dir: string) {
+  if (!dir) return { ok: false, error: '没有项目目录。' }
+  if (window.vecarbon?.sessionLatest) return window.vecarbon.sessionLatest(dir)
+  if (import.meta.env.DEV) {
+    const response = await fetch(`/__vecarbon/session/latest?dir=${encodeURIComponent(dir)}`)
+    return await response.json() as { ok: boolean; id?: string; title?: string; messages?: SessionTurn[]; error?: string }
+  }
+  return { ok: false, error: '当前窗口还不能按项目找回对话。' }
+}

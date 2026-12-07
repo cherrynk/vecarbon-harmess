@@ -1,5 +1,6 @@
 const { spawn } = require('child_process')
 const fs = require('fs')
+const net = require('net')
 const os = require('os')
 const path = require('path')
 const { StringDecoder } = require('string_decoder')
@@ -306,8 +307,66 @@ function bindSender(sender) {
   })
 }
 
+function terminalsDir() {
+  return path.join(os.homedir(), '.vecarbon', 'terminals')
+}
+
+function safeLogId(id) {
+  const safe = String(id || '').replace(/[^a-zA-Z0-9._-]/g, '')
+  if (!safe || safe.length > 80) return ''
+  return safe
+}
+
+function terminalFile(id) {
+  const safe = safeLogId(id)
+  if (!safe) return ''
+  return path.join(terminalsDir(), `${safe}.txt`)
+}
+
+function saveTerminalLog(id, _cwd, text) {
+  const file = terminalFile(id)
+  if (!file) return { ok: false, error: '终端编号无效' }
+  const body = String(text ?? '')
+  if (Buffer.byteLength(body) > 200000) return { ok: false, error: '终端记录太长' }
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, body.endsWith('\n') ? body : `${body}\n`)
+  return { ok: true, path: file }
+}
+
+function readTerminalLog(file, start, end) {
+  const dir = path.resolve(terminalsDir())
+  const target = path.resolve(String(file || ''))
+  const rel = path.relative(dir, target)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, error: '只能读取终端记录' }
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return { ok: false, error: '终端记录不在了' }
+  const lines = fs.readFileSync(target, 'utf8').replace(/\n$/, '').split(/\n/)
+  const from = Math.max(1, Number(start) || 1)
+  const to = Math.max(from, Number(end) || from)
+  return { ok: true, text: lines.slice(from - 1, to).join('\n') }
+}
+
+function portFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer()
+    server.once('error', () => resolve(false))
+    server.once('listening', () => server.close(() => resolve(true)))
+    server.listen(port, '127.0.0.1')
+  })
+}
+
+async function freePort(start) {
+  let port = Math.min(65535, Math.max(1024, Number(start) || 5273))
+  for (let i = 0; i < 30 && port <= 65535; i += 1, port += 1) {
+    if (await portFree(port)) return port
+  }
+  return 0
+}
+
 function registerTerminal(ipcMain) {
   ipcMain.handle('node-bin', () => findNodeBin())
+  ipcMain.handle('net:free-port', (_event, start) => freePort(start))
+  ipcMain.handle('terminal:save-log', (_event, id, cwd, text, kind) => saveTerminalLog(id, cwd, text, kind))
+  ipcMain.handle('terminal:read-log', (_event, file, start, end) => readTerminalLog(file, start, end))
   ipcMain.handle('terminal:attach', (event, opts) => {
     bindSender(event.sender)
     let session = sessions.get(event.sender.id)
@@ -369,4 +428,4 @@ function disposeTerminals() {
   sessions.clear()
 }
 
-module.exports = { registerTerminal, disposeTerminals, resolveDir, findNodeBin }
+module.exports = { registerTerminal, disposeTerminals, resolveDir, findNodeBin, saveTerminalLog, readTerminalLog }

@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import type { TerminalDataEvent, TerminalExitEvent, TerminalSessionInfo } from '../vite-env'
+import { publishTerminal } from '../terminalCite'
 import { Icon } from '../icons'
 
 type Info = { cwd: string; fallback: boolean; requested: string }
@@ -14,16 +15,31 @@ function sameDir(left: string, right: string) {
   return Boolean(left) && norm(left) === norm(right)
 }
 
+function logicalText(term: Terminal) {
+  const buffer = term.buffer.active
+  const lines: string[] = []
+  let acc = ''
+  let has = false
+  for (let i = 0; i < buffer.length; i += 1) {
+    const line = buffer.getLine(i)
+    if (!line) continue
+    const text = line.translateToString(true)
+    if (line.isWrapped && has) {
+      acc += text
+      continue
+    }
+    if (has) lines.push(acc)
+    acc = text
+    has = true
+  }
+  if (has) lines.push(acc)
+  return lines.join('\n').replace(/\n+$/, '')
+}
+
 function terminalText(term: Terminal) {
   const selected = term.getSelection()
   if (selected.trim()) return selected
-  const buffer = term.buffer.active
-  const lines: string[] = []
-  for (let i = 0; i < buffer.length; i += 1) {
-    const line = buffer.getLine(i)
-    if (line) lines.push(line.translateToString(true))
-  }
-  return lines.join('\n').replace(/\s+$/, '')
+  return logicalText(term)
 }
 
 function themeColors() {
@@ -92,6 +108,16 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     readyRef.current = false
     queueRef.current = []
     exitRef.current = null
+    let logTimer = 0
+    const snapshot = () => {
+      const id = idRef.current
+      if (id == null) return
+      publishTerminal(String(id), cwdRef.current, logicalText(term))
+    }
+    const scheduleLog = () => {
+      window.clearTimeout(logTimer)
+      logTimer = window.setTimeout(snapshot, 200)
+    }
 
     const writeEvent = (event: TerminalDataEvent) => {
       if (event.id !== idRef.current || event.n <= seenRef.current) return
@@ -101,6 +127,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
         term.write('\r\x1b[0m\x1b[2K')
       }
       term.write(event.data)
+      scheduleLog()
     }
 
     const adopt = (session: TerminalSessionInfo) => {
@@ -120,6 +147,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
       const pending = queueRef.current.splice(0)
       for (const event of pending) writeEvent(event)
       term.scrollToBottom()
+      scheduleLog()
     }
 
     const dataId = api.onTerminalData((event) => {
@@ -153,6 +181,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
       if (copySelection || copyAll) {
         const text = copySelection || term.hasSelection() ? term.getSelection() : terminalText(term)
         if (text.trim()) {
+          snapshot()
           void api.clipboardWrite(text)
           setCopied(true)
           window.setTimeout(() => setCopied(false), 1500)
@@ -206,6 +235,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
       if (term.hasSelection()) {
         const text = term.getSelection()
         if (text.trim()) {
+          snapshot()
           void api.clipboardWrite(text)
           setCopied(true)
           window.setTimeout(() => setCopied(false), 1500)
@@ -221,6 +251,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
 
     return () => {
       cancelled = true
+      window.clearTimeout(logTimer)
       cancelAnimationFrame(frame)
       api.offTerminalData(dataId)
       api.offTerminalExit(exitId)
@@ -326,6 +357,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
           if (!term || !write) return
           const text = terminalText(term)
           if (!text.trim()) return
+          if (sessionId != null) publishTerminal(String(sessionId), info?.cwd || cwd, logicalText(term))
           void write(text).then(() => {
             setCopied(true)
             window.setTimeout(() => setCopied(false), 1500)
