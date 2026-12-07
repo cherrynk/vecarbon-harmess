@@ -7,6 +7,13 @@ import { Icon } from '../icons'
 
 type Info = { cwd: string; fallback: boolean; requested: string }
 
+export type TerminalLaunch = { id: number; cwd: string; command: string }
+
+function sameDir(left: string, right: string) {
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+  return Boolean(left) && norm(left) === norm(right)
+}
+
 function themeColors() {
   const style = getComputedStyle(document.documentElement)
   const pick = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
@@ -20,7 +27,7 @@ function themeColors() {
   }
 }
 
-export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) {
+export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: boolean; cwd: string; launch?: TerminalLaunch | null; onLaunchDone?: (id: number) => void }) {
   const desktop = Boolean(window.vecarbon?.terminalAttach)
   const [armed, setArmed] = useState(active)
   const [info, setInfo] = useState<Info | null>(null)
@@ -36,8 +43,16 @@ export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) 
   const queueRef = useRef<TerminalDataEvent[]>([])
   const exitRef = useRef<TerminalExitEvent | null>(null)
   const activeRef = useRef(active)
+  const launchRef = useRef(launch)
+  const doneRef = useRef(onLaunchDone)
+  const sentRef = useRef(0)
+  const movedRef = useRef(0)
+  const [sessionId, setSessionId] = useState<number | null>(null)
+  const [sessionCwd, setSessionCwd] = useState('')
   cwdRef.current = cwd
   activeRef.current = active
+  launchRef.current = launch
+  doneRef.current = onLaunchDone
 
   if (active && !armed) setArmed(true)
 
@@ -83,6 +98,8 @@ export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) 
       if (session.replay) term.write(session.replay)
       else if (!session.exited) term.write('\x1b[90m正在连接本机 shell…\x1b[0m')
       setInfo({ cwd: session.cwd, fallback: session.fallback, requested: session.requested })
+      setSessionId(session.id)
+      setSessionCwd(session.cwd)
       const pendingExit = exitRef.current
       exitRef.current = null
       setExited(session.exited || pendingExit?.id === session.id)
@@ -220,6 +237,8 @@ export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) 
     if (session.replay) term.write(session.replay)
     else if (!session.exited) term.write('\x1b[90m正在连接本机 shell…\x1b[0m')
     setInfo({ cwd: session.cwd, fallback: session.fallback, requested: session.requested })
+    setSessionId(session.id)
+    setSessionCwd(session.cwd)
     setExited(session.exited)
     readyRef.current = true
     const pending = queueRef.current.splice(0)
@@ -234,6 +253,30 @@ export function TerminalPane({ active, cwd }: { active: boolean; cwd: string }) 
     }
     term.focus()
   }
+
+  useEffect(() => {
+    const job = launch
+    if (!job || job.id === sentRef.current || sessionId == null) return
+    if (!sameDir(sessionCwd, job.cwd)) {
+      if (movedRef.current === job.id) {
+        window.vecarbon?.terminalWrite(sessionId, `${job.command}\r`)
+        sentRef.current = job.id
+        onLaunchDone?.(job.id)
+        return
+      }
+      movedRef.current = job.id
+      cwdRef.current = job.cwd
+      void restart()
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (sentRef.current === job.id || idRef.current == null) return
+      window.vecarbon?.terminalWrite(idRef.current, `${job.command}\r`)
+      sentRef.current = job.id
+      onLaunchDone?.(job.id)
+    }, 700)
+    return () => window.clearTimeout(timer)
+  }, [launch, sessionId, sessionCwd])
 
   if (!desktop) {
     if (!active) return null

@@ -99,7 +99,7 @@ export function TaskView({ id }: { id: string }) {
         </div>
         {store.previewTab === 'preview' && (store.editor ? <FilePreview /> : <EmptyPreview project={task.project} />)}
         {store.previewTab === 'files' && <CodePane />}
-        <TerminalPane active={store.previewTab === 'terminal'} cwd={store.settings.workspaceDir} />
+        <TerminalPane active={store.previewTab === 'terminal'} cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
       </aside>
     </div>
   )

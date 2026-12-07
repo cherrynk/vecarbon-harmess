@@ -37,6 +37,18 @@ export function wantsProjectReview(text: string) {
   return /review|代码审查|代码评审|审查|评审/i.test(text)
 }
 
+export function wantsProjectStart(text: string) {
+  return /启动(一下|这个|当前)?项目|把(这个|当前)?项目(跑|启动)起来|运行(一下|这个|当前)?项目|(^|[\s，。])跑起来|npm run [\w:-]+/i.test(text)
+}
+
+export function projectStartCommand(scripts: Record<string, string> | undefined, text: string, windows: boolean) {
+  const npm = windows ? 'npm.cmd' : 'npm'
+  const named = text.match(/npm run ([\w:-]+)/i)?.[1]
+  if (named && scripts?.[named]) return `${npm} run ${named}`
+  const key = ['dev', 'start', 'serve'].find((item) => Boolean(scripts?.[item]))
+  return key ? `${npm} run ${key}` : ''
+}
+
 export function rankReviewFiles<T extends { rel: string }>(files: T[], instruction: string, limit = 8) {
   const tokens = (instruction.toLowerCase().match(/[a-z][\w.-]{2,}/g) || []).filter((token) => token !== 'review')
   const scoreOf = (rel: string) => {

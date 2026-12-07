@@ -15,7 +15,7 @@ import {
   type Task,
   type WorkMode,
 } from './data'
-import { mentionedFile, rankProjectFiles, rankReviewFiles, wantsProjectReview, wantsSystemChange } from './fileChange'
+import { mentionedFile, projectStartCommand, rankProjectFiles, rankReviewFiles, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
 import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
@@ -101,6 +101,8 @@ type Store = {
   editorTick: number
   openEditor: (file: { root: string; path: string; untitled?: boolean; content?: string }) => void
   closeEditor: () => void
+  terminalLaunch: { id: number; cwd: string; command: string } | null
+  finishTerminalLaunch: (id: number) => void
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -179,6 +181,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [sideView, setSideView] = useState<'explorer' | 'tasks' | 'extensions'>('explorer')
   const [editor, setEditor] = useState<{ root: string; path: string; untitled?: boolean; content?: string } | null>(null)
   const [editorTick, setEditorTick] = useState(0)
+  const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string } | null>(null)
   const launched = useRef(false)
 
   useEffect(() => {
@@ -438,6 +441,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const memory = remembered.ok ? (remembered.memory || '') : ''
       if (remembered.hits) steps.push(`按这句话从日志里找回了 ${remembered.hits} 段较早的记录。`)
       else if (memory) steps.push('已带上这次任务最近的对话。')
+      if (wantsProjectStart(instruction)) {
+        reply = await launchProject(instruction, steps)
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       const hinted = namedNow || (asksChange ? namedBefore : '')
       const projectReview = !hinted && wantsProjectReview(text)
       const systemChange = !hinted && !projectReview && wantsSystemChange(text)
@@ -509,6 +517,58 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } finally {
       await rememberTurn(taskId, instruction, reply, fileName, wrote)
     }
+  }
+
+  const visibleProject = async () => {
+    const candidates = [settings.workspaceDir, editor?.root].filter((item): item is string => Boolean(item))
+    for (const dir of candidates) {
+      const listed = await localFiles.list(dir)
+      if (listed.ok && listed.root && listed.entries) return listed
+    }
+    const fallback = await localFiles.appRoot()
+    if (!fallback) return null
+    const listed = await localFiles.list(fallback)
+    return listed.ok && listed.root && listed.entries ? listed : null
+  }
+
+  const launchProject = async (instruction: string, steps: string[]) => {
+    steps.push('启动项目看的是资源管理器里的目录，不需要先打开文件。')
+    const listed = await visibleProject()
+    if (!listed?.root || !listed.entries) {
+      steps.push('没有读到项目目录。')
+      return '没有读到当前项目目录，所以没有启动。'
+    }
+    const folder = listed.root.split(/[/\\]/).filter(Boolean).pop() || listed.root
+    const pkg = listed.entries.find((entry) => entry.kind === 'file' && entry.name === 'package.json')
+    if (!pkg) {
+      steps.push(`${folder} 根目录没有 package.json。`)
+      return `看的是 ${folder}，根目录没有 package.json，所以没有执行启动命令。`
+    }
+    const loaded = await localFiles.read(listed.root, pkg.path)
+    if (!loaded.ok || !loaded.content) {
+      steps.push('package.json 没有读出来。')
+      return '找到了 package.json，但没有读出来，所以没有启动。'
+    }
+    let scripts: Record<string, string> = {}
+    try {
+      scripts = (JSON.parse(loaded.content) as { scripts?: Record<string, string> }).scripts || {}
+    } catch {
+      steps.push('package.json 不是合法的 JSON。')
+      return 'package.json 解析失败，所以没有启动。'
+    }
+    const command = projectStartCommand(scripts, instruction, window.vecarbon?.platform === 'win32')
+    if (!command) {
+      steps.push('package.json 里没有 dev、start 或 serve。')
+      return `${folder} 的 package.json 里没有 dev、start 或 serve，所以没有执行。`
+    }
+    if (!window.vecarbon?.terminalWrite) {
+      steps.push(`启动命令是 ${command}，当前窗口没有终端。`)
+      return `启动命令是 ${command}，要在桌面应用的终端里执行。`
+    }
+    steps.push(`在 ${folder} 执行 ${command}。`)
+    setTerminalLaunch({ id: Date.now(), cwd: listed.root, command })
+    setPreviewTab('terminal')
+    return `已在终端启动 ${folder}：${command}`
   }
 
   const finishWithModel = async (taskId: string, text: string, mode: WorkMode, memory: string, fileName: string, content: string, steps: string[]) => {
@@ -833,6 +893,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     editorTick,
     openEditor: setEditor,
     closeEditor: () => setEditor(null),
+    terminalLaunch,
+    finishTerminalLaunch: (id: number) => setTerminalLaunch((current) => current?.id === id ? null : current),
   }
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

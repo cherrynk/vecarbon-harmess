@@ -58,7 +58,7 @@ export function ProjectView({ id }: { id: string }) {
         </div>
         {store.previewTab === 'files' && <CodePane />}
         {store.previewTab === 'preview' && (store.editor ? <FilePreview /> : <div className="empty-pane">先在左侧资源管理器里点开一个文件，这里会显示预览。</div>)}
-        <TerminalPane active={store.previewTab === 'terminal'} cwd={project.path || store.settings.workspaceDir} />
+        <TerminalPane active={store.previewTab === 'terminal'} cwd={store.terminalLaunch?.cwd || project.path || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
       </aside>
     </div>
   )
