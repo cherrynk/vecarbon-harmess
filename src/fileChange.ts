@@ -37,6 +37,55 @@ export function wantsProjectReview(text: string) {
   return /review|代码审查|代码评审|审查|评审/i.test(text)
 }
 
+export function wantsNewProject(text: string) {
+  return /搭建|构建一个|构建新项目|新建(?:一个)?(?:项目|网站|应用)|创建(?:一个)?(?:项目|网站|应用)|从零/.test(text)
+}
+
+const namedStacks: [string, RegExp][] = [
+  ['react', /react/i],
+  ['vue', /vue/i],
+  ['svelte', /svelte/i],
+  ['angular', /angular/i],
+  ['solid', /solid(?:-?js)?/i],
+  ['tailwind', /tailwind/i],
+]
+
+export function requestedStacks(text: string) {
+  return namedStacks.filter(([, pattern]) => pattern.test(text)).map(([name]) => name)
+}
+
+export function missingStacks(files: { path: string; content: string }[], stacks: string[]) {
+  if (!stacks.length) return []
+  const pkg = files.find((file) => file.path === 'package.json' || file.path.endsWith('/package.json'))
+  if (!pkg) return stacks
+  try {
+    const parsed = JSON.parse(pkg.content) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+    const names = Object.keys({ ...parsed.dependencies, ...parsed.devDependencies }).map((name) => name.toLowerCase())
+    return stacks.filter((stack) => !names.some((name) => name === stack || name.includes(stack)))
+  } catch {
+    return stacks
+  }
+}
+
+export function newProjectFolder(text: string) {
+  if (/作品集|portfolio/i.test(text)) return 'portfolio'
+  if (/博客|blog/i.test(text)) return 'blog'
+  if (/文档/.test(text)) return 'docs'
+  if (/网站|落地页|landing/i.test(text)) return 'website'
+  return 'app'
+}
+
+const consoleError = /CommandNotFoundException|FullyQualifiedErrorId|无法将.+识别为|不是内部或外部命令|is not recognized|npm ERR!|ENOENT|Traceback \(most recent|SyntaxError|Cannot find module|Module not found|error TS\d+/i
+
+export function wantsConsoleRepair(text: string) {
+  if (!consoleError.test(text)) return false
+  return /修复|解决|修好|这个错|报错|帮我/.test(text) || text.length > 120
+}
+
+export function npmMissing(text: string) {
+  return /npm(\.cmd)?|node(\.exe)?/i.test(text) && /CommandNotFoundException|无法将|不是内部或外部命令|is not recognized|ENOENT/i.test(text)
+}
+
 export function wantsProjectStart(text: string) {
   return /启动(一下|这个|当前)?项目|把(这个|当前)?项目(跑|启动)起来|运行(一下|这个|当前)?项目|(^|[\s，。])跑起来|npm run [\w:-]+/i.test(text)
 }

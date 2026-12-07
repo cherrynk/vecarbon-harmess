@@ -242,6 +242,22 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .tree-row .twist { width: 14px; display: grid; place-items: center; flex: none; color: var(--faint); }
 .tree-row .git-mark { margin-left: auto; flex: none; font-size: 11px; font-weight: 700; }
 .tree-row.on { background: var(--accent-2); }
+.tree-rename {
+  flex: 1; min-width: 0; border: 1px solid var(--accent); border-radius: 4px;
+  padding: 0 4px; font: inherit; color: var(--text); background: var(--surface);
+}
+.tree-menu {
+  position: fixed; z-index: 40; min-width: 196px; padding: 4px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(20, 24, 28, 0.16);
+}
+.tree-menu button {
+  width: 100%; display: flex; align-items: center; border: 0; background: transparent;
+  text-align: left; padding: 6px 10px; border-radius: 6px; font-size: 13px; color: var(--text);
+}
+.tree-menu button:hover { background: var(--accent-2); }
+.tree-menu button.danger { color: var(--danger); }
+.tree-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
 .tree-row:hover { background: var(--accent-2); }
 .tree-row.git-added,
 .tree-row.git-added .name,
@@ -686,6 +702,7 @@ html[data-desktop="1"] .lights { visibility: hidden; }
   padding: 16px 16px 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
+  -webkit-app-region: no-drag;
 }
 .mention-pop {
   position: absolute;
@@ -737,7 +754,16 @@ html[data-desktop="1"] .lights { visibility: hidden; }
   outline: none;
 }
 .field textarea { min-height: 72px; resize: vertical; }
-.composer textarea { min-height: 48px; color: var(--text); }
+.composer textarea {
+  display: block;
+  min-height: 48px;
+  max-height: 180px;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .composer textarea::placeholder, .searchline input::placeholder { color: var(--faint); }
 .composer-bar, .row, .row-between { display: flex; align-items: center; gap: 8px; }
 .composer-bar { margin-top: 8px; }
@@ -771,6 +797,8 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .mode-menu button.on svg, .mode-menu button:hover svg { color: var(--accent-ink); }
 .mode-menu b { display: block; font-size: 13px; font-weight: 600; }
 .mode-menu small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.model-menu { width: 220px; max-height: 240px; overflow: auto; }
+.model-menu button { display: block; }
 .badge.mode { background: var(--accent-2); color: var(--accent-ink); }
 .plan .btn { margin: 8px 0 4px; }
 .selectish { color: var(--text); }

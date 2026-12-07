@@ -5,6 +5,7 @@ import { useStore } from '../store'
 import { CodePane } from './CodePane'
 import { FilePreview } from './FilePreview'
 import { ModePicker } from './ModePicker'
+import { ModelPicker } from './ModelPicker'
 import { SkillField } from './SkillField'
 import { TerminalPane } from './TerminalPane'
 
@@ -81,7 +82,7 @@ export function TaskView({ id }: { id: string }) {
           <div className="composer-bar">
             <button className="icon-btn" type="button" aria-label="添加"><Icon name="plus" /></button>
             <ModePicker />
-            <span className="pill">{store.settings.defaultModel} <Icon name="chevron" size={14} /></span>
+            <ModelPicker />
             <span className="shield"><Icon name="shield" size={16} /></span>
             <button className="send" type="submit" aria-label="发送"><Icon name="up" /></button>
           </div>

@@ -3,6 +3,7 @@ import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
 import { useStore } from '../store'
 import { ModePicker } from './ModePicker'
+import { ModelPicker } from './ModelPicker'
 import { SkillField } from './SkillField'
 
 export function ChatDock() {
@@ -33,7 +34,7 @@ export function ChatDock() {
         />
         <div className="composer-bar">
           <ModePicker />
-          <span className="pill">{store.settings.defaultModel} <Icon name="chevron" size={14} /></span>
+          <ModelPicker />
           <button className="send" type="submit" aria-label="发送"><Icon name="up" /></button>
         </div>
       </form>

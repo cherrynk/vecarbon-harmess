@@ -105,6 +105,7 @@ declare global {
       gitChanges: (root: string) => Promise<GitChangesResult>
       readFile: (root: string, file: string) => Promise<FileResult>
       writeFile: (root: string, file: string, content: string) => Promise<FileResult>
+      fileAction: (body: { op: string; root: string; target: string; name?: string; dir?: string; mode?: string; browser?: boolean }) => Promise<{ ok: boolean; path?: string; error?: string }>
       completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string }[] }) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string }>
       probeProvider: (payload: { base: string; secret: string; local?: boolean }) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
       sessionMemory: (id: string, messages: { role: 'user' | 'assistant'; text: string }[], query?: string) => Promise<{ ok: boolean; memory?: string; hits?: number; compress?: { source: string; upto: number } | null; error?: string }>
@@ -125,6 +126,7 @@ declare global {
       offExtensionEvent: (id: number) => void
       setOpenAtLogin: (open: boolean) => Promise<boolean>
       setKeepRunning: (value: boolean) => Promise<void>
+      nodeBin: () => Promise<string>
       terminalAttach: (opts: TerminalAttachOptions) => Promise<TerminalSessionInfo>
       terminalRestart: (opts: TerminalAttachOptions) => Promise<TerminalSessionInfo>
       terminalWrite: (id: number, data: string) => void

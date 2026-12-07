@@ -127,6 +127,19 @@ export const localFiles = {
       return { ok: false, error: '没能创建文件夹' }
     }
   },
+  async act(body: { op: string; root: string; target: string; name?: string; dir?: string; mode?: string; browser?: boolean }) {
+    try {
+      if (window.vecarbon?.fileAction) return await window.vecarbon.fileAction(body)
+      if (!import.meta.env.DEV) return { ok: false, error: '在桌面应用里可以操作这些文件' }
+      return await devJson('/__vecarbon/file-op', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }) as { ok: boolean; path?: string; error?: string }
+    } catch {
+      return { ok: false, error: '没有完成这项操作' }
+    }
+  },
   async write(root: string, file: string, content: string): Promise<FileResult> {
     try {
       if (window.vecarbon?.writeFile) return await window.vecarbon.writeFile(root, file, content)

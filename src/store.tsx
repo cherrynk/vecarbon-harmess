@@ -15,11 +15,11 @@ import {
   type Task,
   type WorkMode,
 } from './data'
-import { mentionedFile, projectStartCommand, rankProjectFiles, rankReviewFiles, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
+import { mentionedFile, missingStacks, newProjectFolder, npmMissing, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, wantsConsoleRepair, wantsNewProject, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
 import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
-import { chooseProjectFile, editWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
+import { chooseProjectFile, createFilesWithModel, editWithModel, repairWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
 import { sessionAppend, sessionMemory } from './sessionLog'
 import { shortcutPlatformFromHost } from './platform'
 
@@ -103,6 +103,7 @@ type Store = {
   closeEditor: () => void
   terminalLaunch: { id: number; cwd: string; command: string } | null
   finishTerminalLaunch: (id: number) => void
+  openTerminalAt: (cwd: string) => void
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -151,6 +152,16 @@ function loadData(): Persisted {
   } catch {
     return empty
   }
+}
+
+async function commandWithNode(command: string) {
+  if (!command || !/npm|node/i.test(command) || !window.vecarbon?.nodeBin) return command
+  const bin = await window.vecarbon.nodeBin()
+  if (!bin) return command
+  const safe = bin.replace(/'/g, "''")
+  return window.vecarbon.platform === 'win32'
+    ? `$env:Path = '${safe};' + $env:Path; ${command}`
+    : `export PATH='${safe}:'$PATH; ${command}`
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -441,8 +452,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const memory = remembered.ok ? (remembered.memory || '') : ''
       if (remembered.hits) steps.push(`按这句话从日志里找回了 ${remembered.hits} 段较早的记录。`)
       else if (memory) steps.push('已带上这次任务最近的对话。')
+      if (wantsConsoleRepair(instruction)) {
+        const fixed = await repairConsole(instruction, mode, memory, steps)
+        reply = fixed.reply
+        fileName = fixed.fileName
+        wrote = fixed.wrote
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
+      if (wantsNewProject(instruction)) {
+        reply = await createNewProject(instruction, mode, steps)
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       if (wantsProjectStart(instruction)) {
-        reply = await launchProject(instruction, steps)
+        reply = await startOpenedProject(instruction, steps)
         replaceAssistant(taskId, reply, steps)
         return
       }
@@ -519,6 +543,95 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  const joinProjectPath = (root: string, rel: string) => {
+    const sep = root.includes('\\') ? '\\' : '/'
+    return `${root.replace(/[/\\]+$/, '')}${sep}${rel.replace(/\//g, sep)}`
+  }
+
+  const createNewProject = async (instruction: string, mode: WorkMode, steps: string[]) => {
+    steps.push('这句话是要新建项目，不使用安装包里的文件。')
+    if (mode !== 'agent') {
+      steps.push('当前模式不写入文件。')
+      return '当前模式只说明。换成 Agent 后再发一次，就会在工作区里新建文件夹并写入页面。'
+    }
+    const base = newProjectFolder(instruction)
+    let created: { path?: string; name?: string; error?: string } | null = null
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const name = attempt === 0 ? base : `${base}-${attempt + 1}`
+      const result = await localFiles.createDirectory(settings.workspaceDir, name)
+      if (result.ok && result.path) {
+        created = result
+        break
+      }
+      if (!/已经存在/.test(result.error || '')) {
+        steps.push(result.error || '没能创建文件夹。')
+        return result.error || '没能创建文件夹。'
+      }
+    }
+    if (!created?.path) {
+      steps.push('没有找到可用的文件夹名。')
+      return '没有找到可用的文件夹名，所以没有新建。'
+    }
+    const folder = created.name || base
+    const stacks = requestedStacks(instruction)
+    steps.push(`已创建 ${created.path}。`)
+    if (stacks.length) steps.push(`按提示词里的技术栈创建：${stacks.join('、')}。`)
+    const outcome = await createFilesWithModel({
+      label: settings.defaultModel,
+      providerId: settings.providerId,
+      providers,
+      instruction,
+      folder,
+    })
+    if (!outcome.ok || !outcome.files.length) {
+      patch({ workspaceDir: created.path })
+      setWorkspace(folder)
+      steps.push(outcome.reply)
+      return `文件夹已建在 ${created.path}。${outcome.reply}`
+    }
+    const absent = missingStacks(outcome.files, stacks)
+    if (absent.length) {
+      patch({ workspaceDir: created.path })
+      setWorkspace(folder)
+      steps.push(`返回的 package.json 里没有 ${absent.join('、')}，文件没有写入。`)
+      return `文件夹已建在 ${created.path}。这次返回的工程没有带上你点名的 ${absent.join('、')}，所以没有写入。`
+    }
+    const written: string[] = []
+    for (const file of outcome.files) {
+      const saved = await localFiles.write(created.path, joinProjectPath(created.path, file.path), file.content)
+      if (saved.ok) written.push(file.path)
+      else steps.push(`${file.path} 没有写入：${saved.error || '保存失败'}`)
+    }
+    if (!written.length) return `文件夹已建在 ${created.path}，文件没有写进去。`
+    patch({ workspaceDir: created.path })
+    setWorkspace(folder)
+    const main = written.find((item) => /(?:^|\/)App\.(vue|tsx|jsx|svelte)$/i.test(item))
+      || written.find((item) => /(?:^|\/)main\.(tsx|ts|jsx|js)$/i.test(item))
+      || written[0]
+    setEditor({ root: created.path, path: joinProjectPath(created.path, main) })
+    setEditorTick((n) => n + 1)
+    const pkg = outcome.files.find((file) => file.path === 'package.json' || file.path.endsWith('/package.json'))
+    let hasDev = false
+    try {
+      hasDev = Boolean(pkg && (JSON.parse(pkg.content) as { scripts?: { dev?: string } }).scripts?.dev)
+    } catch {
+      hasDev = false
+    }
+    if (hasDev && window.vecarbon?.terminalWrite) {
+      const command = await commandWithNode(window.vecarbon.platform === 'win32'
+        ? 'npm.cmd install; if ($LASTEXITCODE -eq 0) { npm.cmd run dev }'
+        : 'npm install && npm run dev')
+      setTerminalLaunch({ id: Date.now(), cwd: created.path, command })
+      setPreviewTab('terminal')
+      steps.push('终端里安装依赖并执行 npm run dev。')
+    } else {
+      setPreviewTab('files')
+    }
+    steps.push(`写入 ${written.join('、')}。`)
+    const stackNote = stacks.length ? `技术栈是 ${stacks.join('、')}。` : ''
+    return `已在 ${created.path} 按提示词新建项目。${stackNote}打开的文件是 ${main}。`
+  }
+
   const visibleProject = async () => {
     const candidates = [settings.workspaceDir, editor?.root].filter((item): item is string => Boolean(item))
     for (const dir of candidates) {
@@ -531,7 +644,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return listed.ok && listed.root && listed.entries ? listed : null
   }
 
-  const launchProject = async (instruction: string, steps: string[]) => {
+  const repairConsole = async (instruction: string, mode: WorkMode, memory: string, steps: string[]) => {
+    steps.push('这句话贴的是终端报错，按报错去修，不只看当前打开的页面。')
+    if (mode !== 'agent') {
+      steps.push('当前模式不执行命令，也不写入文件。')
+      return { reply: '当前模式只说明。换成 Agent 后再发一次，就会在终端里处理这个报错。', fileName: '', wrote: false }
+    }
+    const cwd = editor?.root || settings.workspaceDir
+    const fileName = editor?.path.split(/[/\\]/).pop() || ''
+    let content = ''
+    if (editor && !editor.untitled) {
+      const loaded = await localFiles.read(editor.root, editor.path)
+      if (loaded.ok && loaded.content != null) content = loaded.content
+    }
+    const outcome = await repairWithModel({
+      label: settings.defaultModel,
+      providerId: settings.providerId,
+      providers,
+      instruction,
+      memory,
+      fileName,
+      content,
+      cwd,
+    })
+    steps.push(...outcome.steps.filter((step) => !steps.includes(step)))
+    let wrote = false
+    if (outcome.write && editor && content) {
+      const saved = await localFiles.write(editor.root, editor.path, outcome.content)
+      if (saved.ok) {
+        wrote = true
+        steps.push(`已改 ${fileName}。`)
+        setEditorTick((n) => n + 1)
+      } else steps.push(saved.error || '文件没有保存。')
+    }
+    let command = outcome.command
+    if (!command && npmMissing(instruction)) {
+      command = window.vecarbon?.platform === 'win32'
+        ? 'npm.cmd install; if ($LASTEXITCODE -eq 0) { npm.cmd run dev }'
+        : 'npm install && npm run dev'
+      steps.push('报错是找不到 npm，改为在项目目录重新安装并启动。')
+    }
+    if (!command) return { reply: outcome.reply, fileName, wrote }
+    const prepared = await commandWithNode(command)
+    if (prepared !== command) steps.push('这次命令会带上本机的 Node 目录。')
+    else if (/npm|node/i.test(command)) steps.push('没有在常见位置找到 Node，命令仍按原样执行。')
+    command = prepared
+    if (!window.vecarbon?.terminalWrite) {
+      steps.push('当前窗口没有终端。')
+      return { reply: `${outcome.reply} 要在桌面应用的终端里执行。`, fileName, wrote }
+    }
+    setTerminalLaunch({ id: Date.now(), cwd, command })
+    setPreviewTab('terminal')
+    steps.push('已把修复命令发到终端。')
+    return { reply: outcome.reply, fileName, wrote }
+  }
+
+  const startOpenedProject = async (instruction: string, steps: string[]) => {
     steps.push('启动项目看的是资源管理器里的目录，不需要先打开文件。')
     const listed = await visibleProject()
     if (!listed?.root || !listed.entries) {
@@ -556,19 +724,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       steps.push('package.json 不是合法的 JSON。')
       return 'package.json 解析失败，所以没有启动。'
     }
-    const command = projectStartCommand(scripts, instruction, window.vecarbon?.platform === 'win32')
+    const shown = projectStartCommand(scripts, instruction, window.vecarbon?.platform === 'win32')
+    const command = await commandWithNode(shown || '')
     if (!command) {
       steps.push('package.json 里没有 dev、start 或 serve。')
       return `${folder} 的 package.json 里没有 dev、start 或 serve，所以没有执行。`
     }
     if (!window.vecarbon?.terminalWrite) {
-      steps.push(`启动命令是 ${command}，当前窗口没有终端。`)
-      return `启动命令是 ${command}，要在桌面应用的终端里执行。`
+      steps.push(`启动命令是 ${shown}，当前窗口没有终端。`)
+      return `启动命令是 ${shown}，要在桌面应用的终端里执行。`
     }
-    steps.push(`在 ${folder} 执行 ${command}。`)
+    steps.push(`在 ${folder} 执行 ${shown}。`)
     setTerminalLaunch({ id: Date.now(), cwd: listed.root, command })
     setPreviewTab('terminal')
-    return `已在终端启动 ${folder}：${command}`
+    return `已在终端启动 ${folder}：${shown}`
   }
 
   const finishWithModel = async (taskId: string, text: string, mode: WorkMode, memory: string, fileName: string, content: string, steps: string[]) => {
@@ -895,6 +1064,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     closeEditor: () => setEditor(null),
     terminalLaunch,
     finishTerminalLaunch: (id: number) => setTerminalLaunch((current) => current?.id === id ? null : current),
+    openTerminalAt: (cwd: string) => {
+      setTerminalLaunch({ id: Date.now(), cwd, command: '' })
+      setPreviewTab('terminal')
+    },
   }
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

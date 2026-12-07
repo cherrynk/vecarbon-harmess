@@ -14,6 +14,18 @@ function sameDir(left: string, right: string) {
   return Boolean(left) && norm(left) === norm(right)
 }
 
+function terminalText(term: Terminal) {
+  const selected = term.getSelection()
+  if (selected.trim()) return selected
+  const buffer = term.buffer.active
+  const lines: string[] = []
+  for (let i = 0; i < buffer.length; i += 1) {
+    const line = buffer.getLine(i)
+    if (line) lines.push(line.translateToString(true))
+  }
+  return lines.join('\n').replace(/\s+$/, '')
+}
+
 function themeColors() {
   const style = getComputedStyle(document.documentElement)
   const pick = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
@@ -32,6 +44,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
   const [armed, setArmed] = useState(active)
   const [info, setInfo] = useState<Info | null>(null)
   const [exited, setExited] = useState(false)
+  const [copied, setCopied] = useState(false)
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -134,13 +147,17 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
       if (event.type !== 'keydown') return true
       const key = event.key.toLowerCase()
       const windows = window.vecarbon?.platform === 'win32'
-      const copy = windows ? event.ctrlKey && event.shiftKey && key === 'c' : event.metaKey && key === 'c'
       const paste = windows ? event.ctrlKey && event.shiftKey && key === 'v' : event.metaKey && key === 'v'
-      if (copy) {
-        if (term.hasSelection()) {
-          void api.clipboardWrite(term.getSelection())
-          term.clearSelection()
+      const copySelection = event.ctrlKey && !event.shiftKey && !event.altKey && key === 'c' && term.hasSelection()
+      const copyAll = (windows && event.ctrlKey && event.shiftKey && key === 'c') || (!windows && event.metaKey && key === 'c')
+      if (copySelection || copyAll) {
+        const text = copySelection || term.hasSelection() ? term.getSelection() : terminalText(term)
+        if (text.trim()) {
+          void api.clipboardWrite(text)
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
         }
+        if (copySelection) term.clearSelection()
         return false
       }
       if (paste) {
@@ -186,6 +203,16 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
 
     const onContext = (event: MouseEvent) => {
       event.preventDefault()
+      if (term.hasSelection()) {
+        const text = term.getSelection()
+        if (text.trim()) {
+          void api.clipboardWrite(text)
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
+        }
+        term.clearSelection()
+        return
+      }
       void api.clipboardRead().then((text) => {
         if (!cancelled && text) term.paste(text)
       })
@@ -259,7 +286,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     if (!job || job.id === sentRef.current || sessionId == null) return
     if (!sameDir(sessionCwd, job.cwd)) {
       if (movedRef.current === job.id) {
-        window.vecarbon?.terminalWrite(sessionId, `${job.command}\r`)
+        if (job.command) window.vecarbon?.terminalWrite(sessionId, `${job.command}\r`)
         sentRef.current = job.id
         onLaunchDone?.(job.id)
         return
@@ -271,7 +298,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     }
     const timer = window.setTimeout(() => {
       if (sentRef.current === job.id || idRef.current == null) return
-      window.vecarbon?.terminalWrite(idRef.current, `${job.command}\r`)
+      if (job.command) window.vecarbon?.terminalWrite(idRef.current, `${job.command}\r`)
       sentRef.current = job.id
       onLaunchDone?.(job.id)
     }, 700)
@@ -293,6 +320,19 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
           {info?.cwd ?? '正在连接本机 shell…'}
         </span>
         {info?.fallback && <span className="term-note">已改用用户目录</span>}
+        <button className="term-restart" type="button" onClick={() => {
+          const term = termRef.current
+          const write = window.vecarbon?.clipboardWrite
+          if (!term || !write) return
+          const text = terminalText(term)
+          if (!text.trim()) return
+          void write(text).then(() => {
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 1500)
+          })
+        }}>
+          <Icon name="copy" size={13} /> {copied ? '已复制' : '复制'}
+        </button>
         <button className={exited ? 'term-restart hot' : 'term-restart'} type="button" onClick={() => void restart()}>
           <Icon name="refresh" size={13} /> {exited ? '重新连接' : '重新启动'}
         </button>

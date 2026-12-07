@@ -3,6 +3,7 @@ import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
 import { useStore } from '../store'
 import { ModePicker } from './ModePicker'
+import { ModelPicker } from './ModelPicker'
 import { SkillField } from './SkillField'
 
 const starters = [
@@ -16,7 +17,11 @@ export function Home() {
   const box = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
-    if (store.composerFocus) box.current?.focus()
+    const node = box.current
+    if (!store.composerFocus || !node) return
+    node.focus()
+    const end = node.value.length
+    node.setSelectionRange(end, end)
   }, [store.composerFocus])
 
   const submit = () => store.createTask(store.composer)
@@ -42,7 +47,7 @@ export function Home() {
           />
           <div className="composer-bar">
             <ModePicker />
-            <span className="pill">{store.settings.defaultModel} <Icon name="chevron" size={14} /></span>
+            <ModelPicker />
             <span className="shield" title="本地优先"><Icon name="shield" size={16} /></span>
             <button className="send" type="submit" aria-label="发送"><Icon name="up" size={16} /></button>
           </div>

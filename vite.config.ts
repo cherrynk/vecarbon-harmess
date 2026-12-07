@@ -3,7 +3,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const require = createRequire(import.meta.url)
-const { listDirectory, readText, writeText } = require('./electron/files.cjs')
+const { listDirectory, readText, writeText, fileAction } = require('./electron/files.cjs')
 const { gitChanges } = require('./extension/gitstatus.cjs')
 const { makeDirectory } = require('./electron/projects.cjs')
 const { completeChat, probeProvider } = require('./electron/chat.cjs')
@@ -105,6 +105,21 @@ function devFiles() {
                 send(await completeChat(body))
               } catch {
                 send({ ok: false, error: '没有把这次请求发给模型。' })
+              }
+            })()
+          })
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/file-op') {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            void (async () => {
+              try {
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+                send(await fileAction(body))
+              } catch {
+                send({ ok: false, error: '没有完成这项操作' })
               }
             })()
           })

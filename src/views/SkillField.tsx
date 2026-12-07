@@ -13,6 +13,7 @@ export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillF
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
   const placed = useRef<number | null>(null)
+  const composing = useRef(false)
   const [cursor, setCursor] = useState(0)
   const [active, setActive] = useState(0)
   const [closed, setClosed] = useState('')
@@ -24,6 +25,13 @@ export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillF
   const open = Boolean(mention) && items.length > 0 && closed !== key
 
   useEffect(() => { setActive(0) }, [key])
+
+  useEffect(() => {
+    const node = box.current
+    if (!node) return
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(node.scrollHeight, 180)}px`
+  }, [value])
 
   const setBox = (node: HTMLTextAreaElement | null) => {
     box.current = node
@@ -76,9 +84,15 @@ export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillF
         value={value}
         placeholder={placeholder}
         onChange={(event) => { onChange(event.target.value); rememberCursor(event.target.selectionStart) }}
+        onCompositionStart={() => { composing.current = true }}
+        onCompositionEnd={() => {
+          composing.current = true
+          window.setTimeout(() => { composing.current = false }, 0)
+        }}
         onKeyUp={(event) => rememberCursor(event.currentTarget.selectionStart)}
         onClick={(event) => rememberCursor(event.currentTarget.selectionStart)}
         onKeyDown={(event) => {
+          if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
           if (open) {
             if (event.key === 'ArrowDown') { event.preventDefault(); setActive((index) => (index + 1) % items.length); return }
             if (event.key === 'ArrowUp') { event.preventDefault(); setActive((index) => (index - 1 + items.length) % items.length); return }

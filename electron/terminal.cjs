@@ -35,6 +35,47 @@ let nextId = 1
  * @property {number | null} code
  */
 
+function findNodeBin() {
+  const dirs = []
+  const push = (dir) => {
+    const place = String(dir || '').trim()
+    if (!place || dirs.some((item) => item.toLowerCase() === place.toLowerCase())) return
+    try {
+      if (fs.existsSync(path.join(place, 'npm.cmd')) || fs.existsSync(path.join(place, 'npm')) || fs.existsSync(path.join(place, 'node.exe')) || fs.existsSync(path.join(place, 'node'))) dirs.push(place)
+    } catch {
+      // unreadable directory is skipped
+    }
+  }
+  for (const dir of String(process.env.Path || process.env.PATH || '').split(path.delimiter)) push(dir)
+  const local = process.env.LOCALAPPDATA || ''
+  if (local) {
+    const portable = path.join(local, 'node-portable')
+    if (fs.existsSync(portable)) {
+      for (const name of fs.readdirSync(portable)) push(path.join(portable, name))
+    }
+    push(path.join(local, 'Programs', 'nodejs'))
+  }
+  if (process.env.ProgramFiles) push(path.join(process.env.ProgramFiles, 'nodejs'))
+  if (process.env.NVM_SYMLINK) push(process.env.NVM_SYMLINK)
+  const home = os.homedir()
+  push(path.join(home, '.volta', 'bin'))
+  push(path.join(home, '.local', 'share', 'fnm'))
+  return dirs[0] || ''
+}
+
+function shellEnv() {
+  const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
+  const bin = findNodeBin()
+  if (!bin) return env
+  const current = env.Path || env.PATH || ''
+  const listed = current.split(path.delimiter).some((item) => item.toLowerCase() === bin.toLowerCase())
+  if (listed) return env
+  const next = `${bin}${path.delimiter}${current}`
+  env.Path = next
+  env.PATH = next
+  return env
+}
+
 function resolveDir(input) {
   const home = os.homedir()
   let requested = String(input || '').trim() || home
@@ -189,7 +230,7 @@ function createWindowsSession(sender, opts) {
         cols: session.cols,
         rows: session.rows,
         cwd: session.cwd,
-        env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        env: shellEnv(),
         useConpty: true,
       })
       break
@@ -224,9 +265,7 @@ function createSession(sender, opts) {
   const proc = spawn(pythonBin(), ['-u', bridge], {
     cwd: place.cwd,
     env: {
-      ...process.env,
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
+      ...shellEnv(),
       VECARBON_CWD: place.cwd,
       VECARBON_COLS: String(size.cols),
       VECARBON_ROWS: String(size.rows),
@@ -268,6 +307,7 @@ function bindSender(sender) {
 }
 
 function registerTerminal(ipcMain) {
+  ipcMain.handle('node-bin', () => findNodeBin())
   ipcMain.handle('terminal:attach', (event, opts) => {
     bindSender(event.sender)
     let session = sessions.get(event.sender.id)
@@ -329,4 +369,4 @@ function disposeTerminals() {
   sessions.clear()
 }
 
-module.exports = { registerTerminal, disposeTerminals, resolveDir }
+module.exports = { registerTerminal, disposeTerminals, resolveDir, findNodeBin }
