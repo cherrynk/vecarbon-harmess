@@ -86,6 +86,51 @@ export function npmMissing(text: string) {
   return /npm(\.cmd)?|node(\.exe)?/i.test(text) && /CommandNotFoundException|无法将|不是内部或外部命令|is not recognized|ENOENT/i.test(text)
 }
 
+export function wantsNewSkill(text: string) {
+  return /(?:增加|添加|新建|导入).{0,16}(?:skill|技能)/i.test(text)
+}
+
+export function draftSkill(text: string) {
+  const react = /react/i.test(text)
+  const frontend = /前端|frontend/i.test(text)
+  if (frontend || react) {
+    return {
+      name: react ? 'React 前端' : '前端约定',
+      desc: react ? '开发项目时默认使用 React。' : '按前端方式处理界面和项目。',
+      tags: react ? 'React · 前端 · 项目' : '前端',
+      icon: 'code' as const,
+      body: react
+        ? [
+            '按 React 前端处理这次请求：',
+            '- 用户要新建或开发项目、页面、组件时，默认使用 React。',
+            '- 没有点名别的框架时，不要换成 Vue、Svelte 或其他框架。',
+            '- 新建项目必须有 package.json，dependencies 里包含 react，并给出 React 的入口文件，例如 src/App.tsx 与 src/main.tsx。',
+            '- 用户明确写了别的框架时，以用户点名为准。',
+          ].join('\n')
+        : [
+            '按前端开发处理这次请求：',
+            '- 只改用户点名的界面、文案或样式。',
+            '- 沿用当前项目已有的写法。',
+          ].join('\n'),
+    }
+  }
+  const named = text.match(/(?:一个|一份)([^，。\n]{1,16}?)(?:skill|技能)/i)?.[1]?.replace(/^[的\s]+|[的\s]+$/g, '').trim()
+  const name = named || '新技能'
+  return {
+    name,
+    desc: text.replace(/\s+/g, ' ').slice(0, 80),
+    tags: '本地导入',
+    icon: 'book' as const,
+    body: `按「${name}」处理这次请求：\n- ${text.trim()}`,
+  }
+}
+
+export function preferredFramework(text: string, skills: { on: boolean; body: string }[]) {
+  const named = requestedStacks(text).filter((name) => name !== 'tailwind')
+  if (named.length) return ''
+  return skills.some((skill) => skill.on && /默认使用\s*react/i.test(skill.body)) ? 'react' : ''
+}
+
 export function wantsProjectStart(text: string) {
   return /启动(一下|这个|当前)?项目|把(这个|当前)?项目(跑|启动)起来|运行(一下|这个|当前)?项目|(^|[\s，。])跑起来|npm run [\w:-]+/i.test(text)
 }

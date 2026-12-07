@@ -12,10 +12,11 @@ import {
   type Settings,
   type SettingsTab,
   type Skill,
+  type SkillIcon,
   type Task,
   type WorkMode,
 } from './data'
-import { mentionedFile, missingStacks, newProjectFolder, npmMissing, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, wantsConsoleRepair, wantsNewProject, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
+import { draftSkill, mentionedFile, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, wantsConsoleRepair, wantsNewProject, wantsNewSkill, wantsProjectReview, wantsProjectStart, wantsSystemChange } from './fileChange'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
 import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
@@ -85,7 +86,7 @@ type Store = {
   testProvider: (id: string) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
   addMcp: (name: string, command: string) => void
   toggleSkill: (id: string) => void
-  addSkill: (name: string, desc: string, body: string) => boolean
+  addSkill: (name: string, desc: string, body: string, extra?: { tags?: string; icon?: SkillIcon }) => boolean
   removeSkill: (id: string) => void
   chooseDirectory: () => Promise<void>
   clearLocal: () => void
@@ -452,6 +453,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const memory = remembered.ok ? (remembered.memory || '') : ''
       if (remembered.hits) steps.push(`按这句话从日志里找回了 ${remembered.hits} 段较早的记录。`)
       else if (memory) steps.push('已带上这次任务最近的对话。')
+      if (wantsNewSkill(instruction)) {
+        reply = createRequestedSkill(instruction, mode, steps)
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       if (wantsConsoleRepair(instruction)) {
         const fixed = await repairConsole(instruction, mode, memory, steps)
         reply = fixed.reply
@@ -573,14 +579,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return '没有找到可用的文件夹名，所以没有新建。'
     }
     const folder = created.name || base
-    const stacks = requestedStacks(instruction)
+    const preferred = preferredFramework(instruction, skills)
+    const ask = preferred ? `${instruction}\n没有点名其他框架时，默认使用 ${preferred}。` : instruction
+    const stacks = requestedStacks(ask)
     steps.push(`已创建 ${created.path}。`)
     if (stacks.length) steps.push(`按提示词里的技术栈创建：${stacks.join('、')}。`)
     const outcome = await createFilesWithModel({
       label: settings.defaultModel,
       providerId: settings.providerId,
       providers,
-      instruction,
+      instruction: ask,
       folder,
     })
     if (!outcome.ok || !outcome.files.length) {
@@ -951,7 +959,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }))
   }
 
-  const addSkill = (name: string, desc: string, body: string) => {
+  const createRequestedSkill = (instruction: string, mode: WorkMode, steps: string[]) => {
+    steps.push('这句话是要新增技能，加到设置里的技能页，不改当前打开的项目文件。')
+    if (mode !== 'agent') {
+      steps.push('当前模式不写入技能。')
+      return '当前模式只说明。换成 Agent 后再发一次，就会把技能加到设置的技能页。'
+    }
+    const drafted = draftSkill(instruction)
+    if (skills.some((skill) => skill.name === drafted.name)) {
+      patch({ skillTab: 'on' })
+      go({ name: 'settings', tab: 'skills' })
+      steps.push(`技能页里已经有「${drafted.name}」。`)
+      return `技能页里已经有「${drafted.name}」，没有再加一份。对话里输入 @${drafted.name} 就能用。`
+    }
+    const ok = addSkill(drafted.name, drafted.desc, drafted.body, { tags: drafted.tags, icon: drafted.icon })
+    if (!ok) return '没有写成技能。'
+    patch({ skillTab: 'on' })
+    go({ name: 'settings', tab: 'skills' })
+    steps.push(`已新增「${drafted.name}」，并打开技能页。`)
+    const reactDefault = /默认使用\s*React/i.test(drafted.body)
+    return reactDefault
+      ? `已在技能页新增「${drafted.name}」。对话里输入 @${drafted.name} 就会按这个做法处理。没有点名其他框架时，开发项目默认使用 React。`
+      : `已在技能页新增「${drafted.name}」。对话里输入 @${drafted.name} 就会按这个做法处理。`
+  }
+
+  const addSkill = (name: string, desc: string, body: string, extra?: { tags?: string; icon?: SkillIcon }) => {
     const title = name.trim()
     const text = body.trim()
     if (!title || !text) {
@@ -964,8 +996,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       id,
       name: title,
       desc: desc.trim() || text.split('\n')[0].slice(0, 80),
-      tags: '本地导入',
-      icon: 'book',
+      tags: extra?.tags || '本地导入',
+      icon: extra?.icon || 'book',
       on: true,
       local: true,
       handle: title.replace(/^@/, ''),
