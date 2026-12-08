@@ -16,11 +16,17 @@ function listDirectory(rootInput, dirInput) {
   if (!fs.statSync(dir).isDirectory()) return { ok: false, error: '这不是文件夹' }
   const entries = fs.readdirSync(dir, { withFileTypes: true })
     .filter((entry) => !SKIP.has(entry.name) && (entry.isDirectory() || entry.isFile()))
-    .map((entry) => ({
-      name: entry.name,
-      path: path.join(dir, entry.name),
-      kind: entry.isDirectory() ? 'dir' : 'file',
-    }))
+    .map((entry) => {
+      const target = path.join(dir, entry.name)
+      let mtime = 0
+      try { mtime = fs.statSync(target).mtimeMs } catch { mtime = 0 }
+      return {
+        name: entry.name,
+        path: target,
+        kind: entry.isDirectory() ? 'dir' : 'file',
+        mtime,
+      }
+    })
     .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name, 'zh') : a.kind === 'dir' ? -1 : 1))
   return {
     ok: true,

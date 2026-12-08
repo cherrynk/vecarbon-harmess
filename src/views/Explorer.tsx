@@ -33,7 +33,7 @@ export function Explorer({ source, pane = false }: { source?: string; pane?: boo
   const [menu, setMenu] = useState<MenuTarget | null>(null)
   const [clip, setClip] = useState<Clip | null>(null)
   const [renaming, setRenaming] = useState('')
-  const target = pane ? (source || '') : store.settings.workspaceDir
+  const target = pane ? (source || '') : (store.workspaceReady ? store.settings.workspaceDir : '')
   const marks = useMemo(() => indexGit(gitEntries), [gitEntries])
   const addExt = useCallback((paths: string[]) => {
     void extensionsApi.decorations(paths).then((items) => {
@@ -58,8 +58,8 @@ export function Explorer({ source, pane = false }: { source?: string; pane?: boo
         if (cancel) return
         setRoot('')
         setEntries([])
-        setNote(pane ? '这个项目还没有本机目录。' : '')
-        setError(pane ? '' : '没有读到文件')
+        setNote(pane ? '这个项目还没有本机目录。' : store.workspaceReady ? '' : '正在打开最近的项目')
+        setError(pane || !store.workspaceReady ? '' : '没有读到文件')
         setLoading(false)
         return
       }

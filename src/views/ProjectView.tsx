@@ -21,8 +21,8 @@ export function ProjectView({ id }: { id: string }) {
   }
 
   return (
-    <div className="task">
-      <section className="chat">
+    <div className={store.chatOpen ? 'task' : 'task solo'}>
+      {store.chatOpen && <section className="chat">
         <header className="task-head">
           <button className="icon-btn" type="button" aria-label="回到工作台" onClick={() => store.go({ name: 'home' })}>
             <Icon name="right" size={14} className="back" />
@@ -50,16 +50,23 @@ export function ProjectView({ id }: { id: string }) {
           </div>
         </form>
         <p className="disclaimer">AI 生成的内容仅供参考，敏感执行仍需你确认。</p>
-      </section>
+      </section>}
       <aside className="preview">
         <div className="preview-tabs">
           <Tab id="files" icon="file" label="代码" />
           <Tab id="preview" icon="preview" label="预览" />
           <Tab id="terminal" icon="terminal" label="终端" />
         </div>
-        {store.previewTab === 'files' && <CodePane />}
-        {store.previewTab === 'preview' && (store.livePreview ? <AppPreview url={store.livePreview.url} title={store.livePreview.title} /> : store.editor ? <FilePreview /> : <div className="empty-pane">先在左侧资源管理器里点开一个文件，这里会显示预览。</div>)}
-        <TerminalPane active={store.previewTab === 'terminal'} cwd={store.terminalLaunch?.cwd || project.path || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+        <div className="preview-fill">
+          {store.previewTab === 'files' && <CodePane />}
+          {store.previewTab === 'preview' && (store.livePreview ? <AppPreview url={store.livePreview.url} title={store.livePreview.title} /> : store.editor ? <FilePreview /> : <div className="empty-pane">先在左侧资源管理器里点开一个文件，这里会显示预览。</div>)}
+          {store.previewTab === 'terminal' && <TerminalPane active cwd={store.terminalLaunch?.cwd || project.path || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />}
+        </div>
+        {store.terminalOpen && store.previewTab !== 'terminal' && (
+          <div className="file-term">
+            <TerminalPane active cwd={store.terminalLaunch?.cwd || project.path || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+          </div>
+        )}
       </aside>
     </div>
   )

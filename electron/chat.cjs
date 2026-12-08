@@ -23,10 +23,16 @@ async function completeChat(payload) {
   const secret = String(payload?.secret || '').trim()
   if (secret) headers.authorization = `Bearer ${secret}`
   try {
+    const body = { model, messages, temperature: 0.2, stream: false }
+    const tools = Array.isArray(payload?.tools) ? payload.tools : []
+    if (tools.length) {
+      body.tools = tools
+      body.tool_choice = 'auto'
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model, messages, temperature: 0.2, stream: false }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(90000),
     })
     const raw = await response.text()
@@ -36,8 +42,23 @@ async function completeChat(payload) {
     const data = JSON.parse(raw)
     const message = data.choices?.[0]?.message || data.message
     const text = messageText(message)
-    if (!text) return { ok: false, error: `${model} 没有返回内容。` }
-    return { ok: true, text, reasoning: typeof message?.reasoning_content === 'string' ? message.reasoning_content : '' }
+    const toolCalls = (Array.isArray(message?.tool_calls) ? message.tool_calls : []).flatMap((call, index) => {
+      const name = String(call?.function?.name || '').trim()
+      if (!name) return []
+      const args = call?.function?.arguments
+      return [{
+        id: String(call?.id || `call-${index}`),
+        name,
+        arguments: typeof args === 'string' ? args : JSON.stringify(args || {}),
+      }]
+    })
+    if (!text && !toolCalls.length) return { ok: false, error: `${model} 没有返回内容。` }
+    return {
+      ok: true,
+      text,
+      toolCalls,
+      reasoning: typeof message?.reasoning_content === 'string' ? message.reasoning_content : '',
+    }
   } catch {
     const local = /127\.0\.0\.1:11434|localhost:11434/.test(url)
     return {

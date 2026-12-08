@@ -16,9 +16,9 @@ export type TerminalSessionInfo = {
 export type TerminalDataEvent = { id: number; n: number; data: string }
 export type TerminalExitEvent = { id: number; code: number | null }
 
-export type TerminalAttachOptions = { cwd?: string; cols?: number; rows?: number }
+export type TerminalAttachOptions = { cwd?: string; cols?: number; rows?: number; command?: string }
 
-export type DirEntry = { name: string; path: string; kind: 'file' | 'dir' }
+export type DirEntry = { name: string; path: string; kind: 'file' | 'dir'; mtime?: number }
 
 export type ExtensionView = { id: string; name: string; type: 'webview' | 'tree'; container: string }
 
@@ -106,7 +106,7 @@ declare global {
       readFile: (root: string, file: string) => Promise<FileResult>
       writeFile: (root: string, file: string, content: string) => Promise<FileResult>
       fileAction: (body: { op: string; root: string; target: string; name?: string; dir?: string; mode?: string; browser?: boolean }) => Promise<{ ok: boolean; path?: string; error?: string }>
-      completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string }[] }) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string }>
+      completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string | null; tool_call_id?: string; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }[]; tools?: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[] }) => Promise<{ ok: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }>
       probeProvider: (payload: { base: string; secret: string; local?: boolean }) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
       sessionMemory: (id: string, messages: { role: 'user' | 'assistant'; text: string }[], query?: string) => Promise<{ ok: boolean; memory?: string; hits?: number; compress?: { source: string; upto: number } | null; error?: string }>
       sessionAppend: (id: string, event: { t: 'user' | 'assistant' | 'summary'; text: string; file?: string; wrote?: boolean; upto?: number }) => Promise<{ ok: boolean; error?: string }>

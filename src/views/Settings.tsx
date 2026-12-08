@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { changelog, resources, shortcuts, type SettingsTab } from '../data'
+import { changelog, modelChoices, resources, shortcuts, type SettingsTab } from '../data'
 import { ExtensionsSettings } from './Extensions'
 import { runtimeLabel, shortcutPlatformFromHost } from '../platform'
 import { Icon, type IconName } from '../icons'
@@ -117,8 +117,8 @@ function Models() {
   const current = store.providers.find((item) => item.id === store.settings.providerId) ?? store.providers[0]
   const [pending, setPending] = useState(false)
   const [probe, setProbe] = useState<{ id: string; ok: boolean; ms?: number; count?: number; error?: string } | null>(null)
-  const models = current.models?.length ? current.models : [current.model, 'DeepSeek V3', 'DeepSeek R1', 'llama3.1']
-  const options = [...models, store.settings.defaultModel].filter((value, index, list) => value && list.indexOf(value) === index)
+  const versions = modelChoices.filter((item) => item.providerId === current.id)
+  const extra = versions.some((item) => item.label === store.settings.defaultModel) ? '' : store.settings.defaultModel
   const test = async () => {
     setPending(true)
     const result = await store.testProvider(current.id)
@@ -133,7 +133,11 @@ function Models() {
         <div>
           <div className="row-between" style={{ marginBottom: 8 }}><span className="muted">已添加的服务</span><b>{store.providers.length}</b></div>
           {store.providers.map((item) => (
-            <button key={item.id} className={item.id === current.id ? 'provider on' : 'provider'} type="button" onClick={() => store.patch({ providerId: item.id, defaultModel: item.model })}>
+            <button key={item.id} className={item.id === current.id ? 'provider on' : 'provider'} type="button" onClick={() => {
+              const own = modelChoices.filter((choice) => choice.providerId === item.id)
+              const keep = own.some((choice) => choice.label === item.model) ? item.model : own[0]?.label || item.model
+              store.chooseModel(keep)
+            }}>
               <b>{item.name}</b> {item.id === current.id && <Icon name="check" size={14} />}
               <small>{item.status}</small>
             </button>
@@ -163,10 +167,11 @@ function Models() {
             <p className="help"><Icon name="lock" size={13} /> 密钥仅保存在本机密钥链中</p>
           </label>
           <label className="field">默认模型
-            <select value={store.settings.defaultModel} onChange={(event) => store.patch({ defaultModel: event.target.value })}>
-              {options.map((model) => <option key={model}>{model}</option>)}
+            <select value={store.settings.defaultModel} onChange={(event) => store.chooseModel(event.target.value)}>
+              {extra && <option>{extra}</option>}
+              {versions.map((item) => <option key={item.label}>{item.label}</option>)}
             </select>
-            <p className="help">新任务将使用此模型。你也可以在对话中临时切换。</p>
+            <p className="help">这里只列出 {current.name} 的模型版本。换左侧服务时，上面的接口地址会一起换成那家的地址。</p>
           </label>
           <div className="set-row">
             <div><b>启用流式输出</b><p>实时呈现模型的生成过程</p></div>

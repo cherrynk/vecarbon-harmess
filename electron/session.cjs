@@ -244,22 +244,6 @@ function messagesFromEvents(events) {
     .map((event) => ({ role: event.t, text: event.text }))
 }
 
-function newestUnassigned(index) {
-  const used = new Set(Object.values(index).map((row) => row && row.id).filter(Boolean))
-  const dir = sessionsDir()
-  if (!fs.existsSync(dir)) return null
-  const ranked = fs.readdirSync(dir)
-    .filter((name) => /^t-[A-Za-z0-9_-]+\.jsonl$/.test(name))
-    .map((name) => {
-      const id = name.replace(/\.jsonl$/, '')
-      if (used.has(id) || !sessionFile(id)) return null
-      return { id, mtime: fs.statSync(path.join(dir, name)).mtimeMs }
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.mtime - a.mtime)
-  return ranked[0] || null
-}
-
 function bindProjectSession(dir, id, title) {
   const key = normDir(dir)
   if (!key || !sessionFile(id)) return { ok: false, error: '项目或任务编号无效。' }
@@ -278,19 +262,8 @@ function latestProjectSession(dir) {
   const key = normDir(dir)
   if (!key) return { ok: false, error: '没有项目目录。' }
   const index = readIndex()
-  let row = index[key] && index[key].id ? index[key] : null
-  if (!row) {
-    const found = newestUnassigned(index)
-    if (!found) return { ok: true, id: '', title: '', messages: [] }
-    const read = readEvents(found.id)
-    const events = read.ok ? read.events : []
-    const messages = messagesFromEvents(events)
-    if (!messages.length) return { ok: true, id: '', title: '', messages: [] }
-    row = { id: found.id, title: titleFromEvents(events), at: Date.now() }
-    index[key] = row
-    writeIndex(index)
-    return { ok: true, id: row.id, title: row.title, messages }
-  }
+  const row = index[key] && index[key].id ? index[key] : null
+  if (!row) return { ok: true, id: '', title: '', messages: [] }
   const read = readEvents(row.id)
   if (!read.ok) return read
   return {

@@ -1,4 +1,4 @@
-import type { Provider, WorkMode } from './data'
+import { modelChoice, type Provider, type WorkMode } from './data'
 import { applySlice, trimFile } from './fileSlice'
 
 export type ModelResult = {
@@ -10,11 +10,28 @@ export type ModelResult = {
   error?: string
 }
 
+export type ChatMessage = {
+  role: string
+  content: string | null
+  tool_call_id?: string
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[]
+}
+
+export type ToolSpec = {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
 type ChatPayload = {
   base: string
   secret: string
   model: string
-  messages: { role: 'system' | 'user'; content: string }[]
+  messages: ChatMessage[]
+  tools?: ToolSpec[]
 }
 
 function usableSecret(secret: string | undefined) {
@@ -24,26 +41,19 @@ function usableSecret(secret: string | undefined) {
 }
 
 export function modelTarget(label: string, providerId: string, providers: Provider[]) {
-  const current = providers.find((item) => item.id === providerId) ?? providers[0]
-  const ollama = providers.find((item) => item.local || item.id === 'ollama')
-  const deepseek = providers.find((item) => item.id === 'deepseek') ?? current
-  if (label === 'DeepSeek V3' || label === 'deepseek-chat') {
-    const secret = usableSecret(deepseek?.secret)
-    if (!secret) return { error: 'DeepSeek 的密钥还没填。到设置里贴上密钥后，才能用它改文件。' }
-    return { target: { model: 'deepseek-chat', base: deepseek?.base || 'https://api.deepseek.com', secret } }
-  }
-  if (label === 'DeepSeek R1' || label === 'deepseek-reasoner') {
-    const secret = usableSecret(deepseek?.secret)
-    if (!secret) return { error: 'DeepSeek 的密钥还没填。到设置里贴上密钥后，才能用它改文件。' }
-    return { target: { model: 'deepseek-reasoner', base: deepseek?.base || 'https://api.deepseek.com', secret } }
-  }
-  const localName = Boolean(current?.local) || /llama|qwen|mistral|gemma|phi|codellama/i.test(label)
-  if (localName) {
-    return { target: { model: label || ollama?.model || 'llama3.1', base: ollama?.base || 'http://127.0.0.1:11434', secret: '' } }
+  const choice = modelChoice(label)
+  const current = (choice && providers.find((item) => item.id === choice.providerId))
+    || providers.find((item) => item.id === providerId)
+    || providers[0]
+  const model = choice?.model || label || current?.model || ''
+  if (current?.local) {
+    return { target: { model: model || 'llama3.1', base: current.base || choice?.base || 'http://127.0.0.1:11434', secret: '' } }
   }
   const secret = usableSecret(current?.secret)
-  if (!secret) return { error: `${current?.name || '当前服务'} 的密钥还没填，模型还不能改文件。` }
-  return { target: { model: label || current?.model || '', base: current?.base || '', secret } }
+  if (!secret) return { error: `${current?.name || '当前服务'} 的密钥还没填。到设置里贴上密钥后，才能用这个模型。` }
+  const base = current?.base || choice?.base || ''
+  if (!base) return { error: `${current?.name || '当前服务'} 还没有接口地址。` }
+  return { target: { model, base, secret } }
 }
 
 function between(raw: string, start: string, end: string) {
@@ -123,10 +133,14 @@ async function complete(payload: ChatPayload) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    return await response.json() as { ok: boolean; text?: string; reasoning?: string; error?: string }
+    return await response.json() as { ok: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }
   }
   if (window.vecarbon?.completeChat) return window.vecarbon.completeChat(payload)
   return { ok: false, error: '当前窗口还不能调用模型。' }
+}
+
+export function completeAgent(payload: ChatPayload) {
+  return complete(payload)
 }
 
 const summaryPrompt = [

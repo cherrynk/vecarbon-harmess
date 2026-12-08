@@ -23,8 +23,8 @@ export function TaskView({ id }: { id: string }) {
   }
 
   return (
-    <div className="task">
-      <section className="chat">
+    <div className={store.chatOpen ? 'task' : 'task solo'}>
+      {store.chatOpen && <section className="chat">
         <header className="task-head">
           <h2>{task.title}</h2>
           <span className={task.status === 'done' ? 'badge' : 'badge run'}>
@@ -89,7 +89,7 @@ export function TaskView({ id }: { id: string }) {
           </div>
         </form>
         <p className="disclaimer">AI 生成的内容仅供参考，敏感执行仍需你确认。</p>
-      </section>
+      </section>}
       <aside className="preview">
         <div className="preview-tabs">
           <Tab id="preview" icon="preview" label="预览" />
@@ -102,9 +102,16 @@ export function TaskView({ id }: { id: string }) {
             <Icon name="external" size={15} />
           </button>
         </div>
-        {store.previewTab === 'preview' && (store.livePreview ? <AppPreview url={store.livePreview.url} title={store.livePreview.title} /> : store.editor ? <FilePreview /> : <EmptyPreview project={task.project} />)}
-        {store.previewTab === 'files' && <CodePane />}
-        <TerminalPane active={store.previewTab === 'terminal'} cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+        <div className="preview-fill">
+          {store.previewTab === 'preview' && (store.livePreview ? <AppPreview url={store.livePreview.url} title={store.livePreview.title} /> : store.editor ? <FilePreview /> : <EmptyPreview project={task.project} />)}
+          {store.previewTab === 'files' && <CodePane />}
+          {store.previewTab === 'terminal' && <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />}
+        </div>
+        {store.terminalOpen && store.previewTab !== 'terminal' && (
+          <div className="file-term">
+            <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+          </div>
+        )}
       </aside>
     </div>
   )

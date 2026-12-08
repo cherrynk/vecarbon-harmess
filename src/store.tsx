@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   defaultSettings,
+  modelChoice,
+  modelChoices,
   seedMcp,
   seedProviders,
   workModes,
@@ -16,7 +18,8 @@ import {
   type Task,
   type WorkMode,
 } from './data'
-import { devServerCommand, draftSkill, editableProjectFiles, matchedClasses, mentionedFile, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectSearchTerms, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, scoreProjectFile, wantsConsoleRepair, wantsNewProject, wantsNewSkill, wantsProjectEdit, wantsProjectReview, wantsProjectStart, wantsStyleEdit, wantsSystemChange } from './fileChange'
+import { isDevLaunch, resolveInWorkspace, runAgent } from './agentLoop'
+import { devServerCommand, draftSkill, editableProjectFiles, matchedClasses, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectSearchTerms, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, scoreProjectFile, wantsNewSkill, wantsStyleEdit, workspaceHasApp } from './fileChange'
 import { citeLabel, expandTerminalCites, stripCites } from './terminalCite'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
@@ -72,6 +75,11 @@ type Store = {
   setComposer: (value: string) => void
   composerFocus: number
   focusComposer: () => void
+  terminalOpen: boolean
+  chatOpen: boolean
+  toggleTerminal: () => void
+  toggleChat: () => void
+  showTerminal: () => void
   workspace: string
   setWorkspace: (value: string) => void
   workspacesOpen: boolean
@@ -83,6 +91,7 @@ type Store = {
   buildPlan: (taskId: string, index: number) => void
   createProject: (name: string, desc: string) => void
   updateProvider: (id: string, partial: Partial<Provider>) => void
+  chooseModel: (label: string) => void
   addProvider: () => void
   testProvider: (id: string) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
   addMcp: (name: string, command: string) => void
@@ -103,11 +112,13 @@ type Store = {
   editorTick: number
   openEditor: (file: { root: string; path: string; untitled?: boolean; content?: string }) => void
   closeEditor: () => void
-  terminalLaunch: { id: number; cwd: string; command: string } | null
+  terminalLaunch: { id: number; cwd: string; command: string; fresh?: boolean } | null
   finishTerminalLaunch: (id: number) => void
   openTerminalAt: (cwd: string) => void
   livePreview: { url: string; title: string } | null
   projectChat: Task | null
+  projectTasks: Task[]
+  workspaceReady: boolean
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -146,10 +157,40 @@ function sameProject(left: string, right: string) {
   return Boolean(left) && Boolean(right) && norm(left) === norm(right)
 }
 
+function projectSlug(name: string) {
+  const base = name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return base || 'project'
+}
+
+function mergeProjects(current: Project[], incoming: { name: string; desc: string; path: string; tags: string[] }[]) {
+  let next = current
+  for (const item of incoming) {
+    const match = next.find((project) => project.path && sameProject(project.path, item.path))
+    if (match) {
+      next = next.map((project) => project.id === match.id ? { ...project, name: item.name, desc: item.desc || project.desc, path: item.path, time: '刚刚' } : project)
+      continue
+    }
+    const base = projectSlug(item.name)
+    const id = next.some((project) => project.id === base) ? `${base}-${Date.now()}` : base
+    next = [{ id, name: item.name, desc: item.desc, tags: item.tags, tasks: 0, time: '刚刚', path: item.path }, ...next]
+  }
+  return next
+}
+
+function looksLikeAppFile(name: string) {
+  return /^(package\.json|index\.html)$/i.test(name) || /\.(jsx|tsx|vue|py|go)$/i.test(name)
+}
+
 function newestTask(list: Task[], dir: string) {
   return list
     .filter((task) => task.projectPath && sameProject(task.projectPath, dir))
     .sort((a, b) => b.createdAt - a.createdAt)[0] || null
+}
+
+function mergeProviders(saved: Provider[] | undefined) {
+  const list = saved?.length ? saved : seedProviders
+  const ids = new Set(list.map((item) => item.id))
+  return [...list, ...seedProviders.filter((item) => !ids.has(item.id))]
 }
 
 function loadData(): Persisted {
@@ -161,7 +202,7 @@ function loadData(): Persisted {
     return {
       tasks: (parsed.tasks ?? []).map((task) => normalizeTask(task)).filter((task): task is Task => task !== null),
       projects: (parsed.projects ?? []).filter((project) => !(DEMO_PROJECT_IDS.has(project.id) && !project.path)),
-      providers: parsed.providers?.length ? parsed.providers : seedProviders,
+      providers: mergeProviders(parsed.providers),
       mcp: parsed.mcp?.length ? parsed.mcp : seedMcp,
       skills: parsed.skills || [],
     }
@@ -170,13 +211,59 @@ function loadData(): Persisted {
   }
 }
 
+let devPortCursor = 5273
+
 async function reserveDevPort() {
-  if (!window.vecarbon?.freePort) return 5273
-  const port = await window.vecarbon.freePort(5273)
-  return port || 5273
+  const start = devPortCursor
+  const port = window.vecarbon?.freePort ? await window.vecarbon.freePort(start) : start
+  const chosen = port || start
+  devPortCursor = Math.min(65535, chosen + 1)
+  return chosen
 }
 
-function waitForDevUrl(port: number) {
+function waitForDevUrl(port: number, timeoutMs = 25000) {
+  return new Promise<{ url: string; output: string }>((resolve) => {
+    const api = window.vecarbon
+    const finish = (url: string, output: string) => resolve({ url, output })
+    if (!api?.onTerminalData) {
+      finish('', '')
+      return
+    }
+    let buf = ''
+    let settled = false
+    let timer = 0
+    let id = 0
+    const done = (url: string) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      api.offTerminalData(id)
+      const plain = buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      finish(url, plain.slice(-1200))
+    }
+    timer = window.setTimeout(() => done(''), timeoutMs)
+    id = api.onTerminalData((event) => {
+      buf = `${buf}${event.data}`.slice(-8000)
+      const plain = buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      const urls = [...plain.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)/g)]
+      const hit = [...urls].reverse().find((item) => Number(item[1]) === port)
+      if (!hit) return
+      done(hit[0].replace('://localhost', '://127.0.0.1').replace(/\/$/, ''))
+    })
+  })
+}
+
+function inDirectory(dir: string, command: string, windows: boolean) {
+  if (!dir) return command
+  if (windows) return `Set-Location -LiteralPath '${dir.replace(/'/g, "''")}'; ${command}`
+  return `cd '${dir.replace(/'/g, `'\\''`)}' && ${command}`
+}
+
+function terminalTail(output: string) {
+  return output.replace(/\s+/g, ' ').trim().slice(-400)
+}
+
+function waitForMarker(timeoutMs = 90000) {
   return new Promise<string>((resolve) => {
     const api = window.vecarbon
     if (!api?.onTerminalData) {
@@ -187,27 +274,28 @@ function waitForDevUrl(port: number) {
     let settled = false
     let timer = 0
     let id = 0
-    const finish = (url: string) => {
+    const finish = (text: string) => {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
       api.offTerminalData(id)
-      resolve(url)
+      resolve(text)
     }
-    timer = window.setTimeout(() => finish(''), 25000)
+    timer = window.setTimeout(() => finish(buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-4000)), timeoutMs)
     id = api.onTerminalData((event) => {
-      buf = `${buf}${event.data}`.slice(-8000)
+      buf = `${buf}${event.data}`.slice(-12000)
       const plain = buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-      const urls = [...plain.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)/g)]
-      const hit = [...urls].reverse().find((item) => Number(item[1]) === port)
-      if (!hit) return
-      finish(hit[0].replace('://localhost', '://127.0.0.1').replace(/\/$/, ''))
+      const at = plain.lastIndexOf('VECARBON_EXIT:')
+      if (at < 0) return
+      const mark = plain.slice(at).match(/VECARBON_EXIT:(-?\d+)/)
+      if (!mark) return
+      finish(`${plain.slice(Math.max(0, at - 5000), at).trim()}\n退出码 ${mark[1]}`.trim())
     })
   })
 }
 
 async function commandWithNode(command: string) {
-  if (!command || !/npm|node/i.test(command) || !window.vecarbon?.nodeBin) return command
+  if (!command || !/npm|node|npx|vite|pnpm|yarn/i.test(command) || !window.vecarbon?.nodeBin) return command
   const bin = await window.vecarbon.nodeBin()
   if (!bin) return command
   const safe = bin.replace(/'/g, "''")
@@ -243,9 +331,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [sideView, setSideView] = useState<'explorer' | 'tasks' | 'extensions'>('explorer')
   const [editor, setEditor] = useState<{ root: string; path: string; untitled?: boolean; content?: string } | null>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(true)
   const [editorTick, setEditorTick] = useState(0)
-  const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string } | null>(null)
+  const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string; fresh?: boolean } | null>(null)
   const [livePreview, setLivePreview] = useState<{ url: string; title: string } | null>(null)
+  const [workspaceReady, setWorkspaceReady] = useState(false)
   const launched = useRef(false)
 
   useEffect(() => {
@@ -284,20 +375,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!launchStart) return
     sessionStorage.setItem('vecarbon-booted', '1')
     document.title = '新窗口 · vecarbon'
+    setWorkspaceReady(true)
   }, [launchStart])
 
   useEffect(() => {
     if (!launchProject || launched.current) return
     const project = projects.find((item) => item.id === launchProject)
-    if (!project) return
+    if (!project) {
+      setWorkspaceReady(true)
+      return
+    }
     launched.current = true
     sessionStorage.setItem('vecarbon-booted', '1')
     const folder = project.path
     if (folder) {
-      setSettings((current) => current.workspaceDir === folder ? current : { ...current, workspaceDir: folder })
+      setSettings((current) => ({
+        ...current,
+        workspaceDir: folder,
+        lastProjectDir: folder,
+      }))
     }
     setWorkspace(project.name)
     setPreviewTab('files')
+    setWorkspaceReady(true)
     document.title = `${project.name} · vecarbon`
   }, [launchProject, projects])
 
@@ -320,9 +420,66 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
+  const projectsRef = useRef(projects)
+  projectsRef.current = projects
+  const dataRef = useRef({ tasks, projects, providers, mcp, skills })
+  dataRef.current = { tasks, projects, providers, mcp, skills }
+  const flushProjects = (next: Project[]) => {
+    const current = dataRef.current
+    localStorage.setItem(DATA_KEY, JSON.stringify({
+      tasks: current.tasks,
+      projects: next,
+      providers: current.providers,
+      mcp: current.mcp,
+      skills: current.skills.map((skill) => skill.source === 'local' ? skill : { ...skill, body: '' }),
+    }))
+  }
+  const saveProjects = (incoming: { name: string; desc: string; path: string; tags: string[] }[]) => {
+    const next = mergeProjects(projectsRef.current, incoming)
+    projectsRef.current = next
+    setProjects(next)
+    flushProjects(next)
+    return next
+  }
   const restored = useRef(false)
+  const settled = useRef(false)
   useEffect(() => {
-    if (launchStart || restored.current) return
+    if (launchStart || launchProject || settled.current) return
+    settled.current = true
+    const run = async () => {
+      const listed = settings.workspaceDir ? await localFiles.list(settings.workspaceDir) : { ok: false as const }
+      const entries = listed.ok && listed.entries ? listed.entries : []
+      const dirs = entries.filter((entry) => entry.kind === 'dir')
+      const ownApp = entries.some((entry) => entry.kind === 'file' && looksLikeAppFile(entry.name))
+      const container = Boolean(listed.ok && listed.root && dirs.length >= 2 && !ownApp)
+      if (!container || !listed.ok || !listed.root) {
+        if (listed.ok && listed.root) {
+          const name = listed.root.split(/[/\\]/).filter(Boolean).pop() || '项目'
+          saveProjects([{ name, desc: '本地项目', path: listed.root, tags: ['本地'] }])
+          setSettings((current) => ({ ...current, workspaceDir: listed.root || current.workspaceDir, lastProjectDir: listed.root || current.lastProjectDir }))
+          setWorkspace(name)
+          document.title = `${name} · vecarbon`
+        }
+        setWorkspaceReady(true)
+        return
+      }
+      const ranked = [...dirs].sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      const chosen = ranked.find((entry) => settings.lastProjectDir && sameProject(entry.path, settings.lastProjectDir)) || ranked[0]
+      saveProjects(ranked.map((entry) => ({ name: entry.name, desc: '本地项目', path: entry.path, tags: ['本地'] })))
+      setSettings((current) => ({
+        ...current,
+        projectsRoot: listed.root || current.projectsRoot,
+        workspaceDir: chosen.path,
+        lastProjectDir: chosen.path,
+      }))
+      setWorkspace(chosen.name)
+      document.title = `${chosen.name} · vecarbon`
+      setWorkspaceReady(true)
+    }
+    void run()
+  }, [launchStart, launchProject])
+  useEffect(() => {
+    if (launchStart || restored.current || !workspaceReady) return
     if (route.name === 'splash' || route.name === 'start' || route.name === 'settings') return
     const dir = settings.workspaceDir
     if (!dir) return
@@ -336,20 +493,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       open(local.id)
       return
     }
-    const legacy = [...tasksRef.current].filter((task) => !task.projectPath).sort((a, b) => b.createdAt - a.createdAt)[0]
-    if (legacy) {
-      setTasks((current) => current.map((task) => task.id === legacy.id ? { ...task, projectPath: dir } : task))
-      void sessionBind(dir, legacy.id, legacy.title)
-      open(legacy.id)
-      return
-    }
     void sessionLatest(dir).then((saved) => {
       if (!saved.ok || !saved.id || !saved.messages?.length) return
       const fromId = /^t-(\d{10,})$/.exec(saved.id)
       const task: Task = {
         id: saved.id,
         title: saved.title || '上次的对话',
-        project: '个人工作区',
+        project: dir.split(/[/\\]/).filter(Boolean).pop() || '项目',
         projectPath: dir,
         createdAt: fromId ? Number(fromId[1]) : Date.now(),
         status: 'done',
@@ -358,7 +508,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setTasks((current) => current.some((item) => item.id === task.id) ? current : [task, ...current])
       open(task.id)
     })
-  }, [launchStart, route.name, settings.workspaceDir])
+  }, [launchStart, route.name, settings.workspaceDir, workspaceReady])
 
   useEffect(() => {
     let cancel = false
@@ -406,7 +556,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       status: mode === 'ask' || mode === 'agent' ? 'done' : 'running',
       messages: [
         { role: 'user', text },
-        { role: 'assistant', text: '正在把文件发给模型。', steps: openingSteps() },
+        { role: 'assistant', text: '正在交给模型处理。', steps: openingSteps() },
       ],
     }
     setTasks((current) => [task, ...current])
@@ -504,7 +654,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   const priorTurns = (taskId: string) => (tasks.find((item) => item.id === taskId)?.messages ?? [])
-    .filter((message) => message.text !== '正在把文件发给模型。')
+    .filter((message) => message.text !== '正在交给模型处理。' && message.text !== '正在处理。')
     .map((message) => ({ role: message.role, text: message.text }))
 
   const rememberTurn = async (taskId: string, instruction: string, reply: string, file?: string, wrote?: boolean) => {
@@ -515,20 +665,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (dir) void sessionBind(dir, taskId, title)
   }
 
-  const applyRequest = async (taskId: string, text: string, mode: WorkMode, history: string[]) => {
+  const applyRequest = async (taskId: string, text: string, mode: WorkMode, _history: string[]) => {
     const steps = openingSteps()
+    const rawPush = steps.push.bind(steps)
+    steps.push = (...items: string[]) => {
+      const count = rawPush(...items)
+      replaceAssistant(taskId, '正在处理。', steps.slice())
+      return count
+    }
     let instruction = text
-    let reply = '处理文件时出错了，文件没有改。'
+    let reply = '处理时出错了，文件没有改。'
     let fileName = ''
     let wrote = false
     try {
-      const namedNow = mentionedFile(text)
-      const namedBefore = history.map((item) => mentionedFile(item)).find(Boolean) || ''
-      const asksChange = /注释|改成|换成|替换|改为|删除|追加|加上|末尾/.test(text)
-      const commentFollowUp = Boolean(namedNow)
-        && !asksChange
-        && history.some((item) => /注释/.test(item))
-      instruction = commentFollowUp ? `${text}\n给这个文件加注释` : text
       const unfolded = await expandTerminalCites(instruction)
       if (unfolded !== instruction) {
         instruction = unfolded
@@ -539,7 +688,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         instruction = expanded.text
         steps.push(`已带上技能：${expanded.names.join('、')}。`)
       }
-      if (commentFollowUp) steps.push('上一句要加注释，这句给出了文件名，两句合在一起处理。')
       let remembered = await sessionMemory(taskId, priorTurns(taskId), instruction)
       if (remembered.compress?.source) {
         const summary = await summarizeMemory({
@@ -564,108 +712,92 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         replaceAssistant(taskId, reply, steps)
         return
       }
-      if (wantsConsoleRepair(instruction)) {
-        const fixed = await repairConsole(instruction, mode, memory, steps)
-        reply = fixed.reply
-        fileName = fixed.fileName
-        wrote = fixed.wrote
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      if (wantsNewProject(instruction)) {
-        reply = await createNewProject(instruction, mode, steps)
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      if (wantsProjectStart(instruction) && wantsProjectEdit(text)) {
-        const edited = await editWholeProject(instruction, mode, memory, steps)
-        reply = edited.reply
-        fileName = edited.fileName
-        wrote = edited.wrote
-        const started = await startOpenedProject(instruction, steps, edited.path)
-        reply = `${reply} ${started}`
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      if (wantsProjectStart(instruction)) {
-        reply = await startOpenedProject(instruction, steps)
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      const hinted = namedNow || (asksChange ? namedBefore : '')
-      const projectReview = !hinted && wantsProjectReview(text)
-      const systemChange = !hinted && !projectReview && wantsSystemChange(text)
-      if (projectReview) {
-        steps.push('这句话要审查当前项目，不依赖已经打开的文件。')
-        const bundle = await collectProjectReview(instruction, steps)
-        if (!bundle) {
-          reply = '当前项目里没有读到可审查的源码。'
-          steps.push(reply)
-          replaceAssistant(taskId, reply, steps)
-          return
-        }
-        const outcome = await reviewWithModel({
-          label: settings.defaultModel,
-          providerId: settings.providerId,
-          providers,
-          instruction,
-          memory,
-          bundle,
-        })
-        steps.push(...outcome.steps.filter((step) => !steps.includes(step)))
-        reply = outcome.reply || '没有得到审查结果。'
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      const opened = editor && !editor.untitled ? editor : null
-      if (!hinted && !projectReview && !systemChange && !opened && wantsProjectEdit(text)) {
-        const edited = await editWholeProject(instruction, mode, memory, steps)
-        reply = edited.reply
-        fileName = edited.fileName
-        wrote = edited.wrote
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      if (hinted) steps.push(`按文件名在当前项目里找 ${hinted}。`)
-      else if (systemChange) steps.push('这句话没有指定文件，按系统功能在项目源码里选要改的文件。')
-      else steps.push('这句话里没有文件名，接着看有没有已经打开的文件。')
-      const file = hinted
-        ? await resolveFile(hinted)
-        : systemChange
-          ? await chooseSystemFile(instruction, steps)
-          : opened
-      if (!file) {
-        steps.push(hinted ? `没有找到 ${hinted}。` : systemChange ? '没有选定要改的源文件，只让模型说明。' : '没有打开的文件。')
-        const outcome = await finishWithModel(taskId, instruction, mode, memory, hinted, '', steps)
-        reply = outcome?.reply || reply
-        return
-      }
-      const name = file.path.split(/[/\\]/).pop() || file.path
-      fileName = name
-      steps.push(hinted ? `找到 ${name}，发给模型。` : systemChange ? `把 ${name} 发给模型。` : `使用已经打开的 ${name}，发给模型。`)
-      setEditor(file)
-      setPreviewTab('files')
-      const loaded = await localFiles.read(file.root, file.path)
-      if (!loaded.ok || loaded.content == null) {
-        steps.push('文件没有读出来，所以不写入。')
-        reply = loaded.error || '没有读到打开的文件，所以没有改。'
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      const outcome = await finishWithModel(taskId, instruction, mode, memory, name, loaded.content, steps)
-      reply = outcome?.reply || reply
-      if (!outcome?.write) return
-      const saved = await localFiles.write(file.root, file.path, outcome.content)
-      if (!saved.ok) {
-        steps.push('保存没有成功。')
-        reply = saved.error || '没有保存到文件。'
-        replaceAssistant(taskId, reply, steps)
-        return
-      }
-      wrote = true
-      steps.push('已经保存。')
-      setEditorTick((n) => n + 1)
-      replaceAssistant(taskId, outcome.reply, steps)
+      const root = settings.workspaceDir || editor?.root || ''
+      const openFile = editor && !editor.untitled ? editor.path : ''
+      const standing = skills
+        .filter((skill) => skill.on && skill.body && /默认使用/.test(skill.body))
+        .map((skill) => skill.body.trim())
+        .join('\n\n')
+      const outcome = await runAgent({
+        label: settings.defaultModel,
+        providerId: settings.providerId,
+        providers,
+        mode,
+        workspace: root,
+        openFile,
+        instruction,
+        memory,
+        history: priorTurns(taskId),
+        skills: standing,
+        onStep: (step) => { steps.push(step) },
+        host: {
+          listFiles: async (path) => {
+            if (!root) return '还没有工作区。'
+            const dir = resolveInWorkspace(root, path || '.')
+            if (!dir) return '这个路径不在当前项目里。'
+            const listed = await localFiles.list(root, dir)
+            if (!listed.ok || !listed.entries) return listed.error || '没有读到目录。'
+            const lines = listed.entries.slice(0, 80).map((entry) => `${entry.kind === 'dir' ? '目录' : '文件'} ${entry.name}`)
+            return lines.join('\n') || '这个目录是空的。'
+          },
+          search: async (query) => {
+            const needle = query.trim().toLowerCase()
+            if (!root) return '还没有工作区。'
+            if (!needle) return '没有检索词。'
+            const files = editableProjectFiles(await listProjectFiles(root, 80), 40)
+            const hits: string[] = []
+            for (const file of files) {
+              if (hits.length >= 20) break
+              const loaded = await localFiles.read(file.root, file.path)
+              if (!loaded.ok || !loaded.content || loaded.binary) continue
+              loaded.content.split(/\r?\n/).forEach((line, index) => {
+                if (hits.length >= 20 || !line.toLowerCase().includes(needle)) return
+                hits.push(`${file.rel}:${index + 1}: ${line.trim().slice(0, 160)}`)
+              })
+            }
+            return hits.join('\n') || '没有找到。'
+          },
+          readFile: async (path) => {
+            if (!root) return '还没有工作区。'
+            const file = resolveInWorkspace(root, path)
+            if (!file) return '这个路径不在当前项目里。'
+            const loaded = await localFiles.read(root, file)
+            if (!loaded.ok || loaded.content == null) return loaded.error || '没有读到文件。'
+            if (loaded.content.length <= 24000) return loaded.content
+            return `${loaded.content.slice(0, 24000)}\n…（后面省略，共 ${loaded.content.length} 字符）`
+          },
+          writeFile: async (path, content) => {
+            if (!root) return '还没有工作区。'
+            const file = resolveInWorkspace(root, path)
+            if (!file) return '这个路径不在当前项目里。'
+            if (!content.trim()) return '没有文件内容，没有写入。'
+            const saved = await localFiles.write(root, file, content)
+            if (!saved.ok) return saved.error || '没有写入。'
+            wrote = true
+            fileName = path.split(/[/\\]/).pop() || path
+            setEditor({ root, path: file })
+            setEditorTick((n) => n + 1)
+            setPreviewTab('files')
+            return `已写入 ${path}`
+          },
+          runCommand: async (command) => {
+            if (!root) return '还没有工作区。'
+            if (!window.vecarbon?.terminalWrite) return '当前窗口没有终端，命令没有执行。'
+            if (isDevLaunch(command)) return startOpenedProject(command, steps, openFile)
+            const windows = window.vecarbon.platform === 'win32'
+            const marked = windows
+              ? `${command}; Write-Output "VECARBON_EXIT:$LASTEXITCODE"`
+              : `${command}; echo VECARBON_EXIT:$?`
+            const prepared = await commandWithNode(inDirectory(root, marked, windows))
+            const ready = waitForMarker()
+            setTerminalOpen(true)
+            setTerminalLaunch({ id: Date.now(), cwd: root, command: prepared })
+            return await ready || '命令已发到终端，还没有看到结束。'
+          },
+        },
+      })
+      reply = outcome.reply
+      replaceAssistant(taskId, reply, steps)
     } catch {
       steps.push('处理中断了，文件没有改。')
       replaceAssistant(taskId, reply, steps)
@@ -686,8 +818,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return '当前模式只说明。换成 Agent 后再发一次，就会在工作区里新建文件夹并写入页面。'
     }
     const base = newProjectFolder(instruction)
+    const root = settings.workspaceDir
+    const listed = root ? await listProjectFiles(root, 80) : []
+    const useRoot = Boolean(root) && !workspaceHasApp(listed.map((file) => file.rel))
     let created: { path?: string; name?: string; error?: string } | null = null
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (useRoot && root) {
+      created = { path: root, name: root.split(/[/\\]/).filter(Boolean).pop() || base }
+      steps.push(`当前目录还没有工程，直接在 ${root} 里创建。`)
+    }
+    for (let attempt = 0; !created && attempt < 6; attempt += 1) {
       const name = attempt === 0 ? base : `${base}-${attempt + 1}`
       const result = await localFiles.createDirectory(settings.workspaceDir, name)
       if (result.ok && result.path) {
@@ -707,7 +846,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const preferred = preferredFramework(instruction, skills)
     const ask = preferred ? `${instruction}\n没有点名其他框架时，默认使用 ${preferred}。` : instruction
     const stacks = requestedStacks(ask)
-    steps.push(`已创建 ${created.path}。`)
+    steps.push(useRoot ? `在 ${created.path} 里写这个系统。` : `已创建 ${created.path}。`)
     if (stacks.length) steps.push(`按提示词里的技术栈创建：${stacks.join('、')}。`)
     const outcome = await createFilesWithModel({
       label: settings.defaultModel,
@@ -750,13 +889,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch {
       hasDev = false
     }
-    if (hasDev && window.vecarbon?.terminalWrite) {
-      const command = await commandWithNode(window.vecarbon.platform === 'win32'
-        ? 'npm.cmd install; if ($LASTEXITCODE -eq 0) { npm.cmd run dev }'
-        : 'npm install && npm run dev')
-      setTerminalLaunch({ id: Date.now(), cwd: created.path, command })
-      setPreviewTab('terminal')
+    if (hasDev && window.vecarbon?.terminalWrite && pkg) {
+      let scripts: Record<string, string> = {}
+      try {
+        scripts = (JSON.parse(pkg.content) as { scripts?: Record<string, string> }).scripts || {}
+      } catch {
+        scripts = { dev: 'vite' }
+      }
+      const windows = window.vecarbon.platform === 'win32'
+      const shown = projectStartCommand(scripts, '', windows) || (windows ? 'npm.cmd run dev' : 'npm run dev')
+      const port = await reserveDevPort()
+      const dev = devServerCommand(shown, scripts[shown.match(/run ([\w:-]+)/i)?.[1] || ''] || scripts.dev || '', port, windows)
+      const command = await commandWithNode(inDirectory(created.path, windows
+        ? `npm.cmd install; if ($LASTEXITCODE -eq 0) { ${dev} }`
+        : `npm install && ${dev}`, windows))
+      const ready = waitForDevUrl(port, 120000)
+      setTerminalOpen(true)
+      setTerminalLaunch({ id: Date.now(), cwd: created.path, command, fresh: true })
       steps.push('终端里安装依赖并执行 npm run dev。')
+      const url = (await ready).url
+      if (url) {
+        setLivePreview({ url, title: folder })
+        setPreviewTab('preview')
+        if (window.vecarbon.openLocal) void window.vecarbon.openLocal(url)
+        steps.push(`页面已起来，预览打开 ${url}。`)
+      }
     } else {
       setPreviewTab('files')
     }
@@ -826,8 +983,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       steps.push('当前窗口没有终端。')
       return { reply: `${outcome.reply} 要在桌面应用的终端里执行。`, fileName, wrote }
     }
+    setTerminalOpen(true)
     setTerminalLaunch({ id: Date.now(), cwd, command })
-    setPreviewTab('terminal')
     steps.push('已把修复命令发到终端。')
     return { reply: outcome.reply, fileName, wrote }
   }
@@ -842,13 +999,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const files = await listProjectFiles(root, 400)
     const packages = files.filter((file) => /(^|\/)package\.json$/i.test(file.rel.replace(/\\/g, '/')))
     const windows = window.vecarbon?.platform === 'win32'
-    const runnable: { dir: string; folder: string; shown: string; script: string }[] = []
+    const runnable: { dir: string; folder: string; shown: string; script: string; needsInstall: boolean }[] = []
     for (const pkg of packages) {
       const loaded = await localFiles.read(pkg.root, pkg.path)
       if (!loaded.ok || !loaded.content) continue
       let scripts: Record<string, string> = {}
+      let dep = ''
       try {
-        scripts = (JSON.parse(loaded.content) as { scripts?: Record<string, string> }).scripts || {}
+        const parsed = JSON.parse(loaded.content) as { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+        scripts = parsed.scripts || {}
+        dep = Object.keys({ ...parsed.dependencies, ...parsed.devDependencies })[0] || ''
       } catch {
         continue
       }
@@ -856,7 +1016,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!shown) continue
       const key = shown.match(/run ([\w:-]+)/i)?.[1] || ''
       const dir = pkg.path.replace(/[/\\]package\.json$/i, '')
-      runnable.push({ dir, folder: dir.split(/[/\\]/).filter(Boolean).pop() || dir, shown, script: scripts[key] || '' })
+      let needsInstall = false
+      if (dep) {
+        const sep = dir.includes('\\') ? '\\' : '/'
+        const probe = `${dir}${sep}node_modules${sep}${dep.split('/').join(sep)}${sep}package.json`
+        const marker = await localFiles.read(pkg.root, probe)
+        needsInstall = !marker.ok
+      }
+      runnable.push({ dir, folder: dir.split(/[/\\]/).filter(Boolean).pop() || dir, shown, script: scripts[key] || '', needsInstall })
     }
     if (!runnable.length) {
       const folder = root.split(/[/\\]/).filter(Boolean).pop() || root
@@ -880,16 +1047,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const port = await reserveDevPort()
     const launched = devServerCommand(chosen.shown, chosen.script, port, windows)
-    const command = await commandWithNode(launched)
-    steps.push(`在 ${chosen.folder} 找到 package.json，执行 ${chosen.shown}，页面端口 ${port}。`)
-    const ready = waitForDevUrl(port)
-    setTerminalLaunch({ id: Date.now(), cwd: chosen.dir, command })
-    setPreviewTab('terminal')
-    const url = await ready
-    if (!url) {
-      steps.push('终端里还没有出现这个端口的页面地址，预览没有切换。')
-      return `已在终端执行 ${chosen.shown}。页面地址还没出现，所以没有打开预览。`
+    const body = chosen.needsInstall
+      ? (windows ? `npm.cmd install; if ($LASTEXITCODE -eq 0) { ${launched} }` : `npm install && ${launched}`)
+      : launched
+    const command = await commandWithNode(inDirectory(chosen.dir, body, windows))
+    if (chosen.needsInstall) steps.push('依赖还没装，先执行 npm install，再启动服务。')
+    steps.push(`新开一个终端，在 ${chosen.folder} 执行 ${chosen.shown}，端口 ${port}。`)
+    const ready = waitForDevUrl(port, chosen.needsInstall ? 180000 : 40000)
+    setTerminalOpen(true)
+    setTerminalLaunch({ id: Date.now(), cwd: chosen.dir, command, fresh: true })
+    const found = await ready
+    if (!found.url) {
+      const tail = terminalTail(found.output)
+      steps.push(tail ? `终端最后输出：${tail}` : '终端里还没有出现这个端口的页面地址，预览没有切换。')
+      return tail
+        ? `已在 ${chosen.dir} 执行 ${chosen.shown}。页面地址还没出现。终端最后输出：${tail}`
+        : `已在 ${chosen.dir} 执行 ${chosen.shown}。页面地址还没出现，所以没有打开预览。`
     }
+    const url = found.url
     setLivePreview({ url, title: chosen.folder })
     setPreviewTab('preview')
     if (window.vecarbon?.openLocal) void window.vecarbon.openLocal(url)
@@ -1029,7 +1204,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           messages: [
             ...task.messages,
             { role: 'user', text: trimmed },
-            { role: 'assistant', text: '正在把文件发给模型。', steps: openingSteps() },
+            { role: 'assistant', text: '正在交给模型处理。', steps: openingSteps() },
           ],
         }
       : task))
@@ -1064,33 +1239,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   const createProject = (name: string, desc: string) => {
-    const slug = name.trim().toLowerCase().replace(/\s+/g, '-')
-    if (!slug) return
-    setProjects((current) => [{
-      id: slug,
-      name: slug,
-      desc: desc.trim() || '新建的本地项目',
-      tags: ['本地'],
-      tasks: 0,
-      time: '刚刚',
-    }, ...current])
-    notify('项目已创建在本机')
+    const label = name.trim()
+    if (!label) return
+    void (async () => {
+      const parent = settings.projectsRoot || defaultSettings.projectsRoot
+      const result = await localFiles.createDirectory(parent, label)
+      if (!result.ok || !result.path) {
+        notify(result.error || '没能创建文件夹')
+        return
+      }
+      const saved = saveProjects([{
+        name: result.name || label,
+        desc: desc.trim() || '新建的本地项目',
+        path: result.path,
+        tags: ['本地'],
+      }])
+      const project = saved.find((item) => item.path && sameProject(item.path, result.path || ''))
+      if (!project) return
+      if (route.name === 'start' || !window.vecarbon?.openProjectWindow) {
+        patch({ workspaceDir: result.path, lastProjectDir: result.path })
+        setWorkspace(project.name)
+        setWorkspaceReady(true)
+        setEditor(null)
+        setPreviewTab('files')
+        go({ name: 'project', id: project.id })
+        return
+      }
+      patch({ lastProjectDir: result.path })
+      void window.vecarbon.openProjectWindow(project.id)
+    })()
   }
 
   const startInProject = ({ name, desc, path: folder, tags }: { name: string; desc: string; path?: string; tags: string[] }) => {
     const label = name.trim()
-    const base = label.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project'
-    const existing = folder ? projects.find((item) => item.path === folder) : undefined
-    const id = existing?.id ?? (projects.some((item) => item.id === base) ? `${base}-${Date.now()}` : base)
-    setProjects((current) => {
-      const match = folder ? current.find((item) => item.path === folder) : undefined
-      if (match) {
-        return current.map((item) => item.id === match.id ? { ...item, name: label, desc, path: folder, time: '刚刚' } : item)
-      }
-      return [{ id, name: label, desc, tags, tasks: 0, time: '刚刚', path: folder }, ...current.filter((item) => item.id !== id)]
-    })
-    if (folder) patch({ workspaceDir: folder })
+    if (!folder) return
+    const saved = saveProjects([{ name: label, desc, path: folder, tags }])
+    const project = saved.find((item) => item.path && sameProject(item.path, folder))
+    const id = project?.id || projectSlug(label)
+    patch({ workspaceDir: folder, lastProjectDir: folder })
     setWorkspace(label)
+    setWorkspaceReady(true)
     setNewTaskOpen(false)
     setComposer('')
     setEditor(null)
@@ -1102,8 +1290,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const openProject = (id: string) => {
     const project = projects.find((item) => item.id === id)
     if (!project) return
-    if (project.path) patch({ workspaceDir: project.path })
+    const here = Boolean(project.path) && sameProject(project.path || '', settings.workspaceDir)
+    if (!here && project.path && route.name !== 'start' && window.vecarbon?.openProjectWindow) {
+      patch({ lastProjectDir: project.path })
+      void window.vecarbon.openProjectWindow(id)
+      return
+    }
+    if (project.path) patch({ workspaceDir: project.path, lastProjectDir: project.path })
     setWorkspace(project.name)
+    setWorkspaceReady(true)
     setEditor(null)
     setPreviewTab('files')
     document.title = `${project.name} · vecarbon`
@@ -1129,6 +1324,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const updateProvider = (id: string, partial: Partial<Provider>) => {
     setProviders((current) => current.map((item) => item.id === id ? { ...item, ...partial } : item))
+  }
+
+  const chooseModel = (label: string) => {
+    const choice = modelChoice(label)
+    if (!choice) {
+      patch({ defaultModel: label })
+      const id = settings.providerId
+      setProviders((current) => current.map((item) => item.id === id ? { ...item, model: label } : item))
+      return
+    }
+    patch({ providerId: choice.providerId, defaultModel: choice.label })
+    setProviders((current) => current.map((item) => item.id === choice.providerId
+      ? { ...item, model: choice.label, base: item.base.trim() ? item.base : choice.base }
+      : item))
   }
 
   const addProvider = () => {
@@ -1157,9 +1366,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (result.ok && result.models?.length) {
       const models = result.models
-      const keep = models.includes(settings.defaultModel) ? settings.defaultModel : models.includes(provider.model) ? provider.model : models[0]
+      const preset = modelChoices.filter((item) => item.providerId === id)
+      const picked = preset.find((item) => item.label === settings.defaultModel || item.model === settings.defaultModel)
+      const keep = picked && models.includes(picked.model)
+        ? picked.label
+        : models.includes(settings.defaultModel)
+          ? settings.defaultModel
+          : models.includes(provider.model) ? provider.model : (preset[0]?.label || models[0])
+      const shown = preset.length ? preset.map((item) => item.label) : models
       setProviders((current) => current.map((item) => item.id === id
-        ? { ...item, connected: true, status: item.local ? '本地服务 · 已连接' : '已连接', models, model: keep }
+        ? { ...item, connected: true, status: item.local ? '本地服务 · 已连接' : '已连接', models: shown, model: keep }
         : item))
       if (settings.providerId === id && settings.defaultModel !== keep) patch({ defaultModel: keep })
       notify(provider.local ? '已连上本地模型' : '连接成功')
@@ -1257,7 +1473,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const chooseDirectory = async () => {
     if (window.vecarbon?.pickDirectory) {
       const dir = await window.vecarbon.pickDirectory()
-      if (dir) patch({ workspaceDir: dir })
+      if (!dir) return
+      const listed = await localFiles.list(dir)
+      const entries = listed.ok && listed.entries ? listed.entries : []
+      const dirs = entries.filter((entry) => entry.kind === 'dir')
+      const ownApp = entries.some((entry) => entry.kind === 'file' && looksLikeAppFile(entry.name))
+      if (listed.ok && listed.root && dirs.length >= 2 && !ownApp) {
+        const ranked = [...dirs].sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+        const chosen = ranked[0]
+        saveProjects(ranked.map((entry) => ({ name: entry.name, desc: '本地项目', path: entry.path, tags: ['本地'] })))
+        patch({ projectsRoot: listed.root, workspaceDir: chosen.path, lastProjectDir: chosen.path })
+        setWorkspace(chosen.name)
+        setWorkspaceReady(true)
+        return
+      }
+      const name = dir.split(/[/\\]/).filter(Boolean).pop() || '项目'
+      saveProjects([{ name, desc: '本地项目', path: dir, tags: ['本地'] }])
+      patch({ workspaceDir: dir, lastProjectDir: dir })
+      setWorkspace(name)
+      setWorkspaceReady(true)
       return
     }
     notify('在桌面应用里可以选择本机文件夹')
@@ -1314,6 +1548,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     buildPlan,
     createProject,
     updateProvider,
+    chooseModel,
     addProvider,
     testProvider,
     addMcp,
@@ -1337,10 +1572,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     terminalLaunch,
     livePreview,
     projectChat: newestTask(tasks, settings.workspaceDir),
+    projectTasks: tasks.filter((task) => task.projectPath && sameProject(task.projectPath, settings.workspaceDir)),
+    workspaceReady,
+    terminalOpen,
+    chatOpen,
+    showTerminal: () => {
+      setTerminalOpen(true)
+      if (previewTab === 'terminal') setPreviewTab('files')
+    },
+    toggleTerminal: () => {
+      const showing = terminalOpen || previewTab === 'terminal'
+      if (showing) {
+        setTerminalOpen(false)
+        if (previewTab === 'terminal') setPreviewTab('files')
+        return
+      }
+      const cwd = editor?.root || settings.workspaceDir
+      setTerminalLaunch({ id: Date.now(), cwd, command: '' })
+      setTerminalOpen(true)
+    },
+    toggleChat: () => setChatOpen((open) => !open),
     finishTerminalLaunch: (id: number) => setTerminalLaunch((current) => current?.id === id ? null : current),
     openTerminalAt: (cwd: string) => {
+      setTerminalOpen(true)
       setTerminalLaunch({ id: Date.now(), cwd, command: '' })
-      setPreviewTab('terminal')
     },
   }
 

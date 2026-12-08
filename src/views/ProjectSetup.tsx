@@ -46,7 +46,7 @@ export function ProjectSetup() {
     }
     setBusy(true)
     setError('')
-    const result = await window.vecarbon.cloneRepository(remote, store.settings.workspaceDir)
+    const result = await window.vecarbon.cloneRepository(remote, store.settings.projectsRoot || store.settings.workspaceDir)
     setBusy(false)
     if (!result.ok || !result.path || !result.name) {
       setError(result.error || '克隆没有完成')
@@ -68,7 +68,7 @@ export function ProjectSetup() {
     }
     setBusy(true)
     setError('')
-    const result = await localFiles.createDirectory(store.settings.workspaceDir, label)
+    const result = await localFiles.createDirectory(store.settings.projectsRoot || store.settings.workspaceDir, label)
     setBusy(false)
     if (!result.ok) {
       setError(result.error || '没能创建文件夹')

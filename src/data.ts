@@ -105,6 +105,8 @@ export type Settings = {
   openAtLogin: boolean
   keepRunning: boolean
   workspaceDir: string
+  projectsRoot: string
+  lastProjectDir: string
   providerId: string
   stream: boolean
   defaultModel: string
@@ -132,6 +134,8 @@ export const defaultSettings: Settings = {
   openAtLogin: false,
   keepRunning: true,
   workspaceDir: '~/Documents/vecarbon/projects',
+  projectsRoot: '~/Documents/vecarbon/projects',
+  lastProjectDir: '',
   providerId: 'deepseek',
   stream: true,
   defaultModel: 'DeepSeek V3',
@@ -188,29 +192,236 @@ export function modeReply(mode: WorkMode): TaskMessage {
   return { role: 'assistant', text: '我先把这个请求拆成可以检查的步骤，再在本地工作区里完成。' }
 }
 
-export const seedProviders: Provider[] = [
+export type ModelChoice = {
+  label: string
+  model: string
+  providerId: string
+  base: string
+}
+
+type VendorSeed = {
+  id: string
+  name: string
+  desc: string
+  base: string
+  local?: boolean
+  models: { label: string; model: string }[]
+}
+
+const vendorSeeds: VendorSeed[] = [
   {
     id: 'deepseek',
     name: 'DeepSeek',
-    status: '已连接 · 默认服务',
-    desc: '兼容 OpenAI 接口协议，可用于对话与 Agent 任务。',
+    desc: '兼容 OpenAI 接口，可用于对话与 Agent 任务。',
     base: 'https://api.deepseek.com',
-    secret: '•••• •••• •••• 8f2a',
-    model: 'DeepSeek V3',
-    connected: true,
+    models: [
+      { label: 'DeepSeek V4.1 Flash', model: 'deepseek-flash' },
+      { label: 'DeepSeek V4 Pro', model: 'deepseek-v4-pro' },
+      { label: 'DeepSeek V4 Flash', model: 'deepseek-v4-flash' },
+      { label: 'DeepSeek V3', model: 'deepseek-chat' },
+      { label: 'DeepSeek R1', model: 'deepseek-reasoner' },
+    ],
+  },
+  {
+    id: 'qwen',
+    name: '通义千问',
+    desc: '阿里云百炼的通义千问，使用兼容 OpenAI 的接口。',
+    base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: [
+      { label: '通义千问 3.8 Max', model: 'qwen3.8-max' },
+      { label: '通义千问 3.7 Max', model: 'qwen3.7-max' },
+      { label: '通义千问 4 Max', model: 'qwen4-max' },
+      { label: '通义千问 3.7 Plus', model: 'qwen3.7-plus' },
+      { label: '通义千问 3.6 Plus', model: 'qwen3.6-plus' },
+      { label: '通义千问 3.8 Flash', model: 'qwen3.8-flash' },
+      { label: '通义千问 3.7 Flash', model: 'qwen3.7-flash' },
+      { label: '通义千问 3.6 Flash', model: 'qwen3.6-flash' },
+      { label: '通义千问 Plus', model: 'qwen-plus' },
+      { label: '通义千问 Max', model: 'qwen-max' },
+      { label: '通义千问 Turbo', model: 'qwen-turbo' },
+    ],
+  },
+  {
+    id: 'zhipu',
+    name: '智谱 GLM',
+    desc: '智谱开放平台，使用兼容 OpenAI 的接口。',
+    base: 'https://open.bigmodel.cn/api/paas/v4',
+    models: [
+      { label: '智谱 GLM-5.4', model: 'glm-5.4' },
+      { label: '智谱 GLM-5.3', model: 'glm-5.3' },
+      { label: '智谱 GLM-5.2', model: 'glm-5.2' },
+      { label: '智谱 GLM-5', model: 'glm-5' },
+      { label: '智谱 GLM-4.6', model: 'glm-4.6' },
+      { label: '智谱 GLM-4.5', model: 'glm-4.5' },
+      { label: '智谱 GLM-4.5-Air', model: 'glm-4.5-air' },
+      { label: '智谱 GLM-4-Plus', model: 'glm-4-plus' },
+      { label: '智谱 GLM-4-Air', model: 'glm-4-air' },
+      { label: '智谱 GLM-4-Flash', model: 'glm-4-flash' },
+      { label: '智谱 GLM-4-Long', model: 'glm-4-long' },
+    ],
+  },
+  {
+    id: 'kimi',
+    name: 'Kimi',
+    desc: '月之暗面 Kimi，使用兼容 OpenAI 的接口。',
+    base: 'https://api.moonshot.cn/v1',
+    models: [
+      { label: 'Kimi K3.1 Pro', model: 'kimi-k3.1-pro' },
+      { label: 'Kimi K3.1 Pro 高速', model: 'kimi-k3.1-pro-highspeed' },
+      { label: 'Kimi K3', model: 'kimi-k3' },
+      { label: 'Kimi K2.6', model: 'kimi-k2.6' },
+      { label: 'Kimi 8K', model: 'moonshot-v1-8k' },
+      { label: 'Kimi 32K', model: 'moonshot-v1-32k' },
+      { label: 'Kimi 128K', model: 'moonshot-v1-128k' },
+    ],
+  },
+  {
+    id: 'doubao',
+    name: '豆包',
+    desc: '火山方舟上的豆包。模型名有时是控制台里的接入点 ID。',
+    base: 'https://ark.cn-beijing.volces.com/api/v3',
+    models: [
+      { label: '豆包 Seed Evolving', model: 'doubao-seed-evolving' },
+      { label: '豆包 Seed 2.1 Pro', model: 'doubao-seed-2-1-pro-260915' },
+      { label: '豆包 Seed 2.1 Lite', model: 'doubao-seed-2-1-lite-260915' },
+      { label: '豆包 Seed 2.1 Turbo', model: 'doubao-seed-2-1-turbo-260628' },
+      { label: '豆包 Seed 2.0 Lite', model: 'doubao-seed-2-0-lite-260428' },
+      { label: '豆包 Seed 2.0 Mini', model: 'doubao-seed-2-0-mini-260428' },
+    ],
+  },
+  {
+    id: 'qianfan',
+    name: '文心一言',
+    desc: '百度千帆上的文心，使用兼容 OpenAI 的接口。',
+    base: 'https://qianfan.baidubce.com/v2',
+    models: [
+      { label: '文心 5.5 Flash', model: 'ernie-5.5-flash-preview' },
+      { label: '文心 5.1', model: 'ernie-5.1' },
+      { label: '文心 Light', model: 'ernie-light-dt-1.0' },
+      { label: '文心 4.5', model: 'ernie-4.5-8k' },
+    ],
+  },
+  {
+    id: 'minimax',
+    name: 'MiniMax',
+    desc: '稀宇科技 MiniMax，使用兼容 OpenAI 的接口。',
+    base: 'https://api.minimaxi.com/v1',
+    models: [
+      { label: 'MiniMax M3.1 Flash', model: 'MiniMax-M3.1-Flash' },
+      { label: 'MiniMax M3', model: 'MiniMax-M3' },
+      { label: 'MiniMax M2.5', model: 'MiniMax-M2.5' },
+      { label: 'MiniMax M2', model: 'MiniMax-M2' },
+    ],
+  },
+  {
+    id: 'stepfun',
+    name: '阶跃星辰',
+    desc: '阶跃星辰 Step，使用兼容 OpenAI 的接口。',
+    base: 'https://api.stepfun.com/v1',
+    models: [
+      { label: '阶跃 Step 3.5 Flash', model: 'step-3.5-flash' },
+      { label: '阶跃 Step 2 16K', model: 'step-2-16k' },
+      { label: '阶跃 Step 2 Mini', model: 'step-2-mini' },
+      { label: '阶跃 Step 1 8K', model: 'step-1-8k' },
+      { label: '阶跃 Step 1 32K', model: 'step-1-32k' },
+      { label: '阶跃 Step 1 128K', model: 'step-1-128k' },
+      { label: '阶跃 Step 1 256K', model: 'step-1-256k' },
+    ],
+  },
+  {
+    id: 'hunyuan',
+    name: '腾讯混元',
+    desc: '腾讯混元，使用兼容 OpenAI 的接口。',
+    base: 'https://tokenhub.tencentmaas.com/v1',
+    models: [
+      { label: '混元 Hy4', model: 'hy4' },
+      { label: '混元 Hy4 Flash', model: 'hy4-flash' },
+      { label: '混元 Hy4 Preview', model: 'hy4-preview' },
+      { label: '混元 Hy3', model: 'hy3' },
+    ],
+  },
+  {
+    id: 'yi',
+    name: '零一万物',
+    desc: '零一万物 Yi，使用兼容 OpenAI 的接口。',
+    base: 'https://api.lingyiwanwu.com/v1',
+    models: [
+      { label: '零一 Yi Lightning', model: 'yi-lightning' },
+      { label: '零一 Yi Large', model: 'yi-large' },
+      { label: '零一 Yi Large Turbo', model: 'yi-large-turbo' },
+      { label: '零一 Yi Medium', model: 'yi-medium' },
+      { label: '零一 Yi Spark', model: 'yi-spark' },
+    ],
+  },
+  {
+    id: 'baichuan',
+    name: '百川',
+    desc: '百川智能，使用兼容 OpenAI 的接口。',
+    base: 'https://api.baichuan-ai.com/v1',
+    models: [
+      { label: '百川 4 Turbo', model: 'Baichuan4-Turbo' },
+      { label: '百川 4 Air', model: 'Baichuan4-Air' },
+      { label: '百川 4', model: 'Baichuan4' },
+      { label: '百川 3 Turbo', model: 'Baichuan3-Turbo' },
+      { label: '百川 3 Turbo 128K', model: 'Baichuan3-Turbo-128k' },
+    ],
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动',
+    desc: '硅基流动聚合接口，一个密钥可以调用多家模型。',
+    base: 'https://api.siliconflow.cn/v1',
+    models: [
+      { label: '硅基流动 DeepSeek V3', model: 'deepseek-ai/DeepSeek-V3' },
+      { label: '硅基流动 DeepSeek R1', model: 'deepseek-ai/DeepSeek-R1' },
+      { label: '硅基流动 Qwen2.5 72B', model: 'Qwen/Qwen2.5-72B-Instruct' },
+      { label: '硅基流动 Qwen2.5 7B', model: 'Qwen/Qwen2.5-7B-Instruct' },
+      { label: '硅基流动 GLM-4 9B', model: 'THUDM/glm-4-9b-chat' },
+      { label: '硅基流动 Step 3.5 Flash', model: 'stepfun-ai/Step-3.5-Flash' },
+      { label: '硅基流动 MiniMax M2.5', model: 'MiniMaxAI/MiniMax-M2.5' },
+    ],
   },
   {
     id: 'ollama',
     name: 'Ollama',
-    status: '本地服务 · 未连接',
     desc: '在本机运行开源模型，数据无需离开设备。',
     base: 'http://127.0.0.1:11434',
-    secret: '',
-    model: 'llama3.1',
-    connected: false,
     local: true,
+    models: [
+      { label: 'llama3.1', model: 'llama3.1' },
+      { label: 'llama3.2', model: 'llama3.2' },
+      { label: 'qwen2.5', model: 'qwen2.5' },
+      { label: 'qwen3', model: 'qwen3' },
+      { label: 'deepseek-r1', model: 'deepseek-r1' },
+      { label: 'gemma2', model: 'gemma2' },
+      { label: 'mistral', model: 'mistral' },
+    ],
   },
 ]
+
+export const modelChoices: ModelChoice[] = vendorSeeds.flatMap((vendor) => vendor.models.map((item) => ({
+  label: item.label,
+  model: item.model,
+  providerId: vendor.id,
+  base: vendor.base,
+})))
+
+export function modelChoice(label: string) {
+  return modelChoices.find((item) => item.label === label || item.model === label)
+}
+
+export const seedProviders: Provider[] = vendorSeeds.map((vendor) => ({
+  id: vendor.id,
+  name: vendor.name,
+  status: vendor.local ? '本地服务 · 未连接' : vendor.id === 'deepseek' ? '已连接 · 默认服务' : '未连接',
+  desc: vendor.desc,
+  base: vendor.base,
+  secret: vendor.id === 'deepseek' ? '•••• •••• •••• 8f2a' : '',
+  model: vendor.models[0].label,
+  models: vendor.models.map((item) => item.label),
+  connected: vendor.id === 'deepseek',
+  local: vendor.local,
+}))
 
 export const seedMcp: McpServer[] = [
   {

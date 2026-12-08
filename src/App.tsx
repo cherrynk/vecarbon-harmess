@@ -3,7 +3,9 @@ import type { Task } from './data'
 import { Icon } from './icons'
 import { StoreProvider, useStore } from './store'
 import { ChatDock } from './views/ChatDock'
+import { DockButtons } from './views/DockButtons'
 import { FileEditor } from './views/CodePane'
+import { TerminalPane } from './views/TerminalPane'
 import { Explorer } from './views/Explorer'
 import { Home } from './views/Home'
 import { ProjectView } from './views/ProjectView'
@@ -33,6 +35,7 @@ function Shell() {
   const start = store.route.name === 'start'
   const bare = splash || start
   const filePage = Boolean(store.editor) && (store.route.name === 'home' || store.route.name === 'projects')
+  const homeTerm = store.terminalOpen && !filePage && (store.route.name === 'home' || store.route.name === 'projects')
 
   useEffect(() => extensionsApi.subscribe((event) => {
     if (event.t === 'message' && event.text) storeRef.current.notify(event.text)
@@ -75,7 +78,7 @@ function Shell() {
       } else if (meta && event.key === '2') {
         store.setPreviewTab('files')
       } else if (meta && event.key === '3') {
-        store.setPreviewTab('terminal')
+        store.showTerminal()
       } else if (event.key === 'Escape') {
         store.setSearchOpen(false)
         store.setWorkspacesOpen(false)
@@ -92,6 +95,7 @@ function Shell() {
         <span className="lights" aria-hidden><i /><i /><i /></span>
         <h1>vecarbon harness</h1>
         <div className="no-drag title-actions">
+          {!bare && <DockButtons />}
           <button className="btn" type="button" onClick={() => store.openStartWindow()}>
             <Icon name="plus" size={14} /> 新窗口
           </button>
@@ -113,11 +117,18 @@ function Shell() {
       </header>
       <div className={bare ? 'body plain' : !store.sidebar ? 'body collapsed' : store.route.name === 'settings' ? 'body rail' : 'body'}>
         {!bare && store.sidebar && <Sidebar />}
-        <main className={filePage || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}>
+        <main className={`${filePage || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}${homeTerm ? ' with-term' : ''}`}>
           {filePage ? (
-            <div className="file-split">
-              <FileEditor />
-              <ChatDock />
+            <div className={store.chatOpen ? 'file-split' : 'file-split solo'}>
+              <div className="file-work">
+                <FileEditor />
+                {store.terminalOpen && (
+                  <div className="file-term">
+                    <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+                  </div>
+                )}
+              </div>
+              {store.chatOpen && <ChatDock />}
             </div>
           ) : (
             <>
@@ -129,6 +140,11 @@ function Shell() {
               {store.route.name === 'start' && <StartView />}
               {store.route.name === 'settings' && <Settings tab={store.route.tab} />}
             </>
+          )}
+          {homeTerm && (
+            <div className="file-term">
+              <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+            </div>
           )}
         </main>
       </div>
@@ -198,7 +214,7 @@ function TaskList() {
   const current = store.route.name === 'task' ? store.route.id : ''
   const groups = useMemo(() => {
     const buckets = new Map<string, { title: string; order: number; tasks: Task[] }>()
-    const sorted = [...store.tasks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    const sorted = [...store.projectTasks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
     for (const task of sorted) {
       const title = dayTitle(task.createdAt)
       const order = title === '今天' ? 0 : title === '昨天' ? 1 : task.createdAt ? 2 : 3
@@ -207,7 +223,7 @@ function TaskList() {
       buckets.set(title, bucket)
     }
     return [...buckets.values()].sort((a, b) => a.order - b.order || b.tasks[0].createdAt - a.tasks[0].createdAt)
-  }, [store.tasks])
+  }, [store.projectTasks])
   return (
     <>
       <div className="brand">
@@ -257,10 +273,10 @@ function Search() {
   const [query, setQuery] = useState('')
   const hits = useMemo(() => {
     const text = query.trim().toLowerCase()
-    const tasks = store.tasks.filter((task) => !text || `${task.title} ${task.project}`.toLowerCase().includes(text))
+    const tasks = store.projectTasks.filter((task) => !text || `${task.title} ${task.project}`.toLowerCase().includes(text))
     const projects = store.projects.filter((project) => !text || `${project.name} ${project.desc}`.toLowerCase().includes(text))
     return { tasks, projects }
-  }, [query, store.tasks, store.projects])
+  }, [query, store.projectTasks, store.projects])
 
   return (
     <div className="modal-back" onMouseDown={() => store.setSearchOpen(false)}>

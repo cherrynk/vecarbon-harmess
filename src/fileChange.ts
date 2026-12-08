@@ -115,7 +115,14 @@ export function editableProjectFiles<T extends { rel: string }>(files: T[], limi
 }
 
 export function wantsNewProject(text: string) {
-  return /搭建|构建一个|构建新项目|新建(?:一个)?(?:项目|网站|应用)|创建(?:一个)?(?:项目|网站|应用)|从零/.test(text)
+  return /搭建|构建一个|构建新项目|从零|(?:创建|新建|搭建|构建)(?:一个|一套)?[^，。\n]{0,32}(?:项目|网站|应用|系统|平台|后台)/.test(text)
+}
+
+export function workspaceHasApp(rels: string[]) {
+  return rels.some((rel) => {
+    const path = rel.replace(/\\/g, '/')
+    return /(^|\/)package\.json$/i.test(path) || editableExt.test(path)
+  })
 }
 
 const namedStacks: [string, RegExp][] = [
@@ -149,6 +156,9 @@ export function newProjectFolder(text: string) {
   if (/博客|blog/i.test(text)) return 'blog'
   if (/文档/.test(text)) return 'docs'
   if (/网站|落地页|landing/i.test(text)) return 'website'
+  const token = text.match(/[a-z][a-z0-9-]{1,24}/i)?.[0]?.toLowerCase()
+  const generic = new Set(['react', 'vue', 'vite', 'app', 'web', 'next', 'svelte', 'tailwind', 'css', 'html'])
+  if (token && !generic.has(token)) return token
   return 'app'
 }
 
@@ -215,7 +225,8 @@ export function preferredFramework(text: string, skills: { on: boolean; body: st
 }
 
 export function wantsProjectStart(text: string) {
-  return /启动(一下|这个|当前)?项目|把(这个|当前)?项目(跑|启动)起来|运行(一下|这个|当前)?项目|(^|[\s，。])跑起来|npm run [\w:-]+/i.test(text)
+  if (/[?？]|是做什么|做什么的|干什么|什么意思|如何|怎么/.test(text)) return false
+  return /启动(一下|这个|当前)?(项目|服务|应用|程序|服务器)|启动(一下)?开发(服务|服务器)|把(这个|当前)?(项目|服务|应用)(跑|启动)起来|运行(一下|这个|当前)?(项目|服务|应用)|(^|[\s，。])跑起来|跑(一下)?(服务|项目)|npm (?:run [\w:-]+|start)\b/i.test(text)
 }
 
 export function projectStartCommand(scripts: Record<string, string> | undefined, text: string, windows: boolean) {

@@ -8,11 +8,20 @@ import { Icon } from '../icons'
 
 type Info = { cwd: string; fallback: boolean; requested: string }
 
-export type TerminalLaunch = { id: number; cwd: string; command: string }
+export type TerminalLaunch = { id: number; cwd: string; command: string; fresh?: boolean }
 
 function sameDir(left: string, right: string) {
   const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
   return Boolean(left) && norm(left) === norm(right)
+}
+
+function shellPrompt(term: Terminal) {
+  const text = logicalText(term).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+  const line = (text.split('\n').pop() || '').trim()
+  if (!line || line.length > 300) return false
+  if (/^PS\s+.*>$/.test(line) || /^[A-Za-z]:\\[^>]*>$/.test(line)) return true
+  if (/>$/.test(line) && /PS\s+[A-Za-z]:\\/.test(text.slice(-500))) return true
+  return /[#$]$/.test(line)
 }
 
 function logicalText(term: Terminal) {
@@ -75,7 +84,7 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
   const launchRef = useRef(launch)
   const doneRef = useRef(onLaunchDone)
   const sentRef = useRef(0)
-  const movedRef = useRef(0)
+  const flyingRef = useRef(0)
   const [sessionId, setSessionId] = useState<number | null>(null)
   const [sessionCwd, setSessionCwd] = useState('')
   cwdRef.current = cwd
@@ -280,14 +289,14 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     return () => cancelAnimationFrame(frame)
   }, [active])
 
-  const restart = async () => {
+  const restart = async (command = '') => {
     const term = termRef.current
     const fit = fitRef.current
     const api = window.vecarbon
     if (!term || !fit || !api?.terminalRestart) return
     readyRef.current = false
     if (hostRef.current && hostRef.current.offsetWidth > 40) fit.fit()
-    const session = await api.terminalRestart({ cwd: cwdRef.current, cols: term.cols, rows: term.rows })
+    const session = await api.terminalRestart({ cwd: cwdRef.current, cols: term.cols, rows: term.rows, command })
     idRef.current = session.id
     seenRef.current = session.n
     term.reset()
@@ -312,28 +321,60 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     term.focus()
   }
 
-  useEffect(() => {
-    const job = launch
-    if (!job || job.id === sentRef.current || sessionId == null) return
-    if (!sameDir(sessionCwd, job.cwd)) {
-      if (movedRef.current === job.id) {
-        if (job.command) window.vecarbon?.terminalWrite(sessionId, `${job.command}\r`)
-        sentRef.current = job.id
-        onLaunchDone?.(job.id)
+  const waitForPrompt = (timeoutMs: number) => new Promise<boolean>((resolve) => {
+    const started = Date.now()
+    const tick = () => {
+      const term = termRef.current
+      if (term && shellPrompt(term)) {
+        resolve(true)
         return
       }
-      movedRef.current = job.id
-      cwdRef.current = job.cwd
-      void restart()
-      return
+      if (Date.now() - started >= timeoutMs) {
+        resolve(false)
+        return
+      }
+      window.setTimeout(tick, 200)
     }
-    const timer = window.setTimeout(() => {
-      if (sentRef.current === job.id || idRef.current == null) return
-      if (job.command) window.vecarbon?.terminalWrite(idRef.current, `${job.command}\r`)
-      sentRef.current = job.id
-      onLaunchDone?.(job.id)
-    }, 700)
-    return () => window.clearTimeout(timer)
+    tick()
+  })
+
+  const deliver = async (job: TerminalLaunch) => {
+    const api = window.vecarbon
+    const term = termRef.current
+    if (!api?.terminalWrite || !term) return
+    let fresh = false
+    if (job.fresh || !sameDir(sessionCwd, job.cwd)) {
+      cwdRef.current = job.cwd
+      await restart(job.fresh ? job.command : '')
+      fresh = true
+      if (job.fresh && job.command) {
+        sentRef.current = job.id
+        doneRef.current?.(job.id)
+        return
+      }
+    } else if (!shellPrompt(term) && !(await waitForPrompt(2500))) {
+      const id = idRef.current
+      if (id != null) api.terminalWrite(id, '\x03')
+      if (!(await waitForPrompt(4000))) {
+        cwdRef.current = job.cwd
+        await restart()
+        fresh = true
+      }
+    }
+    if (!(await waitForPrompt(fresh ? 8000 : 1500)) && !fresh) return
+    if (sentRef.current === job.id || idRef.current == null) return
+    if (job.command) api.terminalWrite(idRef.current, `${job.command}\r`)
+    sentRef.current = job.id
+    doneRef.current?.(job.id)
+  }
+
+  useEffect(() => {
+    const job = launch
+    if (!job || job.id === sentRef.current || job.id === flyingRef.current || sessionId == null) return
+    flyingRef.current = job.id
+    void deliver(job).finally(() => {
+      if (flyingRef.current === job.id) flyingRef.current = 0
+    })
   }, [launch, sessionId, sessionCwd])
 
   if (!desktop) {

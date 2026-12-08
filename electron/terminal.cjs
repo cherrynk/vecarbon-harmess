@@ -223,8 +223,12 @@ function createWindowsSession(sender, opts) {
   }
   let proc = null
   let lastError = null
+  const command = String(opts?.command || '').trim()
   for (const shell of windowsShells()) {
-    const args = /powershell\.exe$|pwsh(\.exe)?$/i.test(shell) ? ['-NoLogo'] : []
+    const powershell = /powershell\.exe$|pwsh(\.exe)?$/i.test(shell)
+    const args = command
+      ? (powershell ? ['-NoLogo', '-NoExit', '-Command', command] : ['/K', command])
+      : (powershell ? ['-NoLogo'] : [])
     try {
       proc = pty.spawn(shell, args, {
         name: 'xterm-256color',
