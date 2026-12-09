@@ -61,7 +61,26 @@ function findNodeBin() {
   const home = os.homedir()
   push(path.join(home, '.volta', 'bin'))
   push(path.join(home, '.local', 'share', 'fnm'))
+  if (process.platform !== 'win32') {
+    push('/opt/homebrew/bin')
+    push('/usr/local/bin')
+    push(path.join(home, '.fnm', 'aliases', 'default', 'bin'))
+    push(path.join(home, 'n', 'bin'))
+    const nvm = path.join(home, '.nvm', 'versions', 'node')
+    if (fs.existsSync(nvm)) {
+      const latest = fs.readdirSync(nvm)
+        .filter((name) => /^v\d+/.test(name))
+        .sort((a, b) => versionRank(a) - versionRank(b))
+        .pop()
+      if (latest) push(path.join(nvm, latest, 'bin'))
+    }
+  }
   return dirs[0] || ''
+}
+
+function versionRank(name) {
+  const parts = String(name).replace(/^v/, '').split('.').map((part) => Number(part) || 0)
+  return parts[0] * 1000000 + (parts[1] || 0) * 1000 + (parts[2] || 0)
 }
 
 function shellEnv() {

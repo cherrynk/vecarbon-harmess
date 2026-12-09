@@ -22,7 +22,8 @@ function shellPrompt(term: Terminal) {
   if (!line || line.length > 300) return false
   if (/^PS\s+.*>$/.test(line) || /^[A-Za-z]:\\[^>]*>$/.test(line)) return true
   if (/>$/.test(line) && /PS\s+[A-Za-z]:\\/.test(text.slice(-500))) return true
-  return /[#$]$/.test(line)
+  if (/[#$]$/.test(line)) return true
+  return /(?:^|\s)[%❯]$/.test(line) || /➜\s+\S+$/.test(line)
 }
 
 function logicalText(term: Terminal) {
@@ -350,11 +351,12 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
     const term = termRef.current
     if (!api?.terminalWrite || !term) return
     let fresh = false
+    const windows = api.platform === 'win32'
     if (job.fresh || !sameDir(sessionCwd, job.cwd)) {
       cwdRef.current = job.cwd
-      await restart(job.fresh ? job.command : '')
+      await restart(windows && job.fresh ? job.command : '')
       fresh = true
-      if (job.fresh && job.command) {
+      if (windows && job.fresh && job.command) {
         sentRef.current = job.id
         doneRef.current?.(job.id)
         return
