@@ -6,6 +6,7 @@ import { CodePane } from './CodePane'
 import { AppPreview, FilePreview } from './FilePreview'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
+import { PaneResize } from './PaneResize'
 import { SkillField } from './SkillField'
 import { TerminalPane } from './TerminalPane'
 
@@ -13,6 +14,7 @@ export function ProjectView({ id }: { id: string }) {
   const store = useStore()
   const project = store.projects.find((item) => item.id === id)
   const [draft, setDraft] = useState('')
+  const [chatWidth, setChatWidth] = useState<number | null>(null)
   if (!project) return <div className="empty-pane">这个项目已经不在列表里。</div>
 
   const send = () => {
@@ -21,8 +23,9 @@ export function ProjectView({ id }: { id: string }) {
   }
 
   return (
-    <div className={store.chatOpen ? 'task' : 'task solo'}>
+    <div className={store.chatOpen ? `task${chatWidth != null ? ' sized' : ''}` : 'task solo'} style={chatWidth != null ? { ['--chat-width' as string]: `${Math.round(chatWidth)}px` } : undefined}>
       {store.chatOpen && <section className="chat">
+        <PaneResize onResize={setChatWidth} />
         <header className="task-head">
           <button className="icon-btn" type="button" aria-label="回到工作台" onClick={() => store.go({ name: 'home' })}>
             <Icon name="right" size={14} className="back" />

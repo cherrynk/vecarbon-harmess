@@ -7,6 +7,7 @@ import { AppPreview, FilePreview } from './FilePreview'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
 import { CiteText } from './CiteText'
+import { PaneResize } from './PaneResize'
 import { SkillField } from './SkillField'
 import { TerminalPane } from './TerminalPane'
 
@@ -15,6 +16,7 @@ export function TaskView({ id }: { id: string }) {
   const task = store.tasks.find((item) => item.id === id)
   const [menu, setMenu] = useState(false)
   const [draft, setDraft] = useState('')
+  const [chatWidth, setChatWidth] = useState<number | null>(null)
   if (!task) return <div className="empty-pane">这则任务已经不在列表里。</div>
 
   const send = () => {
@@ -23,8 +25,9 @@ export function TaskView({ id }: { id: string }) {
   }
 
   return (
-    <div className={store.chatOpen ? 'task' : 'task solo'}>
+    <div className={store.chatOpen ? `task${chatWidth != null ? ' sized' : ''}` : 'task solo'} style={chatWidth != null ? { ['--chat-width' as string]: `${Math.round(chatWidth)}px` } : undefined}>
       {store.chatOpen && <section className="chat">
+        <PaneResize onResize={setChatWidth} />
         <header className="task-head">
           <h2>{task.title}</h2>
           <span className={task.status === 'done' ? 'badge' : 'badge run'}>

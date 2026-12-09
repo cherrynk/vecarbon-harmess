@@ -5,9 +5,10 @@ import { useStore } from '../store'
 import { CiteText } from './CiteText'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
+import { PaneResize } from './PaneResize'
 import { SkillField } from './SkillField'
 
-export function ChatDock() {
+export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
   const thread = useRef<HTMLDivElement>(null)
@@ -29,6 +30,7 @@ export function ChatDock() {
 
   return (
     <aside className="chat-dock">
+      {onResize && <PaneResize onResize={onResize} />}
       <header className="task-head">
         <h2>{task?.title || '对话'}</h2>
       </header>

@@ -38,6 +38,7 @@ function Shell() {
   const filePage = Boolean(store.editor) && (store.route.name === 'home' || store.route.name === 'projects')
   const workbench = filePage || (store.route.name === 'home' && !store.editor)
   const homeTerm = store.terminalOpen && !workbench && store.route.name === 'projects'
+  const [chatWidth, setChatWidth] = useState<number | null>(null)
 
   useEffect(() => extensionsApi.subscribe((event) => {
     if (event.t === 'message' && event.text) storeRef.current.notify(event.text)
@@ -135,7 +136,7 @@ function Shell() {
         <main className={`${workbench || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}${homeTerm ? ' with-term' : ''}`}>
           {workbench ? (
             store.chatMax && store.chatOpen ? <ChatDock /> : (
-              <div className={store.chatOpen ? 'file-split' : 'file-split solo'}>
+              <div className={store.chatOpen ? `file-split${chatWidth != null ? ' sized' : ''}` : 'file-split solo'} style={chatWidth != null ? { ['--chat-width' as string]: `${Math.round(chatWidth)}px` } : undefined}>
                 <div className="file-work">
                   {store.editor ? <FileEditor /> : <EmptyEditor />}
                   {store.terminalOpen && (
@@ -144,7 +145,7 @@ function Shell() {
                     </div>
                   )}
                 </div>
-                {store.chatOpen && <ChatDock />}
+                {store.chatOpen && <ChatDock onResize={setChatWidth} />}
               </div>
             )
           ) : (

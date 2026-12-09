@@ -487,11 +487,13 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .main.with-term > :not(.file-term) { flex: 1; min-height: 0; overflow: auto; }
 .main.clip > .task, .main.clip > .editor, .main.clip > .file-split, .main.clip > .chat-dock { flex: 1; min-height: 0; }
 .file-split {
+  position: relative;
   min-height: 0;
   height: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.72fr);
 }
+.file-split.sized { grid-template-columns: minmax(0, 1fr) var(--chat-width); }
 .file-split.solo { grid-template-columns: minmax(0, 1fr); }
 .file-split > .editor, .file-work { min-width: 0; }
 .file-work { min-height: 0; display: flex; flex-direction: column; }
@@ -513,6 +515,7 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 .empty-commands button:hover { color: #3c4250; }
 .file-term { height: 268px; flex: none; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--surface); }
 .chat-dock {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -520,6 +523,26 @@ html[data-desktop="1"] .lights { visibility: hidden; }
   border-left: 1px solid var(--line);
   background: var(--surface);
 }
+.pane-resize {
+  position: absolute;
+  left: -5px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  background: transparent;
+}
+.pane-resize:hover::after { background: var(--accent); }
 .chat-dock .thread { flex: 1; }
 .chat-dock .composer.dock { margin: 0 14px; }
 
@@ -950,9 +973,10 @@ html[data-desktop="1"] .lights { visibility: hidden; }
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.72fr);
 }
+.task.sized { grid-template-columns: minmax(0, 1fr) var(--chat-width); }
 .task.solo { grid-template-columns: minmax(0, 1fr); }
 .task > .preview { order: 1; border-left: 0; }
-.task > .chat { order: 2; border-left: 1px solid var(--line); }
+.task > .chat { position: relative; z-index: 2; order: 2; border-left: 1px solid var(--line); }
 .task-head h2 {
   min-width: 0;
   overflow: hidden;
@@ -1359,6 +1383,7 @@ html[data-desktop="1"] .lights { visibility: hidden; }
 
 @media (max-width: 1100px) {
   .cards, .grid, .stats, .themes, .skill-grid, .about-grid, .split { grid-template-columns: 1fr; }
-  .task, .file-split { grid-template-columns: 1fr; }
+  .task, .task.sized, .file-split, .file-split.sized { grid-template-columns: 1fr; }
+  .pane-resize { display: none; }
   .preview, .chat-dock, .task > .chat { border-left: 0; border-top: 1px solid var(--line); }
 }
