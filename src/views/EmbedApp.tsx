@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { modePlaceholder, workModes } from '../data'
 import { tellHost } from '../host'
 import { Icon } from '../icons'
+import { Logo } from './Logo'
 import { StoreProvider, useStore } from '../store'
 import { ModePicker } from './ModePicker'
 import { CiteText } from './CiteText'
@@ -51,7 +52,7 @@ function EmbedShell() {
   return (
     <div className="embed">
       <header className="embed-bar">
-        <span className="mark"><Icon name="bolt" size={14} /></span>
+        <span className="mark"><Logo /></span>
         <b>任务</b>
         <span title={store.workspace}>{store.workspace}</span>
       </header>

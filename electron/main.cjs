@@ -30,6 +30,7 @@ function createWindow(projectId, kind) {
     minHeight: 720,
     show: false,
     title: 'vecarbon harness',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#F4F5F8',
     ...(mac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } } : {}),
     ...(win32 ? {

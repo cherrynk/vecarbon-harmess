@@ -77,8 +77,10 @@ type Store = {
   focusComposer: () => void
   terminalOpen: boolean
   chatOpen: boolean
+  chatMax: boolean
   toggleTerminal: () => void
   toggleChat: () => void
+  toggleChatMax: () => void
   showTerminal: () => void
   workspace: string
   setWorkspace: (value: string) => void
@@ -331,8 +333,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [sideView, setSideView] = useState<'explorer' | 'tasks' | 'extensions'>('explorer')
   const [editor, setEditor] = useState<{ root: string; path: string; untitled?: boolean; content?: string } | null>(null)
-  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalOpen, setTerminalOpen] = useState(true)
   const [chatOpen, setChatOpen] = useState(true)
+  const [chatMax, setChatMax] = useState(false)
   const [editorTick, setEditorTick] = useState(0)
   const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string; fresh?: boolean } | null>(null)
   const [livePreview, setLivePreview] = useState<{ url: string; title: string } | null>(null)
@@ -1567,7 +1570,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSideView,
     editor,
     editorTick,
-    openEditor: setEditor,
+    openEditor: (file) => {
+      setEditor(file)
+      setPreviewTab('files')
+    },
     closeEditor: () => setEditor(null),
     terminalLaunch,
     livePreview,
@@ -1576,6 +1582,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     workspaceReady,
     terminalOpen,
     chatOpen,
+    chatMax,
     showTerminal: () => {
       setTerminalOpen(true)
       if (previewTab === 'terminal') setPreviewTab('files')
@@ -1591,7 +1598,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setTerminalLaunch({ id: Date.now(), cwd, command: '' })
       setTerminalOpen(true)
     },
-    toggleChat: () => setChatOpen((open) => !open),
+    toggleChat: () => setChatOpen((open) => {
+      if (open) setChatMax(false)
+      return !open
+    }),
+    toggleChatMax: () => {
+      setChatOpen(true)
+      setChatMax((open) => !open)
+    },
     finishTerminalLaunch: (id: number) => setTerminalLaunch((current) => current?.id === id ? null : current),
     openTerminalAt: (cwd: string) => {
       setTerminalOpen(true)

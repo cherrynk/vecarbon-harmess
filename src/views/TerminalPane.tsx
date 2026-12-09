@@ -5,6 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { TerminalDataEvent, TerminalExitEvent, TerminalSessionInfo } from '../vite-env'
 import { publishTerminal } from '../terminalCite'
 import { Icon } from '../icons'
+import { useStore } from '../store'
 
 type Info = { cwd: string; fallback: boolean; requested: string }
 
@@ -87,6 +88,12 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
   const flyingRef = useRef(0)
   const [sessionId, setSessionId] = useState<number | null>(null)
   const [sessionCwd, setSessionCwd] = useState('')
+  const [pane, setPane] = useState<'problems' | 'output' | 'debug' | 'term' | 'ports'>('term')
+  const [menu, setMenu] = useState<'shell' | 'more' | null>(null)
+  const [output, setOutput] = useState('')
+  const store = useStore()
+  const windows = window.vecarbon?.platform === 'win32'
+  const shellName = windows ? 'powershell' : 'shell'
   cwdRef.current = cwd
   activeRef.current = active
   launchRef.current = launch
@@ -383,34 +390,72 @@ export function TerminalPane({ active, cwd, launch, onLaunchDone }: { active: bo
   }
   if (!armed) return null
 
+  const copyOutput = () => {
+    const term = termRef.current
+    const write = window.vecarbon?.clipboardWrite
+    if (!term || !write) return
+    const text = terminalText(term)
+    if (!text.trim()) return
+    if (sessionId != null) publishTerminal(String(sessionId), info?.cwd || cwd, logicalText(term))
+    void write(text).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    })
+  }
+
+  const openOutput = () => {
+    const term = termRef.current
+    setOutput(term ? logicalText(term).trim() : '')
+    setPane('output')
+    setMenu(null)
+  }
+
   return (
     <div className={active ? 'term-wrap' : 'term-wrap off'}>
       <div className="term-bar">
-        <span className={exited ? 'term-dot idle' : 'term-dot'} />
-        <Icon name="terminal" size={14} />
-        <span className="term-path" title={info?.fallback ? `设置中的目录不存在：${info.requested}` : info?.cwd}>
-          {info?.cwd ?? '正在连接本机 shell…'}
-        </span>
-        {info?.fallback && <span className="term-note">已改用用户目录</span>}
-        <button className="term-restart" type="button" onClick={() => {
-          const term = termRef.current
-          const write = window.vecarbon?.clipboardWrite
-          if (!term || !write) return
-          const text = terminalText(term)
-          if (!text.trim()) return
-          if (sessionId != null) publishTerminal(String(sessionId), info?.cwd || cwd, logicalText(term))
-          void write(text).then(() => {
-            setCopied(true)
-            window.setTimeout(() => setCopied(false), 1500)
-          })
-        }}>
-          <Icon name="copy" size={13} /> {copied ? '已复制' : '复制'}
-        </button>
-        <button className={exited ? 'term-restart hot' : 'term-restart'} type="button" onClick={() => void restart()}>
-          <Icon name="refresh" size={13} /> {exited ? '重新连接' : '重新启动'}
-        </button>
+        <div className="term-tabs" role="tablist">
+          <button className={pane === 'problems' ? 'term-tab on' : 'term-tab'} type="button" role="tab" aria-selected={pane === 'problems'} onClick={() => { setPane('problems'); setMenu(null) }}>Problems</button>
+          <button className={pane === 'output' ? 'term-tab on' : 'term-tab'} type="button" role="tab" aria-selected={pane === 'output'} onClick={openOutput}>Output</button>
+          <button className={pane === 'debug' ? 'term-tab on' : 'term-tab'} type="button" role="tab" aria-selected={pane === 'debug'} onClick={() => { setPane('debug'); setMenu(null) }}>Debug Console</button>
+          <button className={pane === 'term' ? 'term-tab on' : 'term-tab'} type="button" role="tab" aria-selected={pane === 'term'} onClick={() => { setPane('term'); setMenu(null) }}>Terminal</button>
+          <button className={pane === 'ports' ? 'term-tab on' : 'term-tab'} type="button" role="tab" aria-selected={pane === 'ports'} onClick={() => { setPane('ports'); setMenu(null) }}>Ports</button>
+        </div>
+        <div className="term-tools">
+          <button className="term-icon" type="button" aria-label="新终端" title="新终端" onClick={() => { setMenu(null); void restart() }}>
+            <Icon name="plus" size={14} />
+          </button>
+          <button className="term-shell" type="button" aria-label={shellName} title={info?.cwd || shellName} onClick={() => setMenu(menu === 'shell' ? null : 'shell')}>
+            <span className={exited ? 'term-dot idle' : 'term-dot'} />
+            {shellName}
+            <Icon name="chevron" size={12} />
+          </button>
+          <button className="term-icon" type="button" aria-label="更多" title="更多" onClick={() => setMenu(menu === 'more' ? null : 'more')}>
+            <Icon name="more" size={14} />
+          </button>
+          {menu && (
+            <div className="term-menu">
+              <button type="button" onClick={() => { setMenu(null); copyOutput() }}>{copied ? '已复制' : '复制输出'}</button>
+              <button type="button" onClick={() => { setMenu(null); void restart() }}>{exited ? '重新连接' : '重新启动'}</button>
+            </div>
+          )}
+        </div>
       </div>
-      <div className="term-host" ref={hostRef} />
+      <div className="term-stage">
+        <div className={pane === 'term' ? 'term-host' : 'term-host back'} ref={hostRef} />
+        {pane === 'problems' && <div className="term-blank">No problems have been detected.</div>}
+        {pane === 'debug' && <div className="term-blank">No active debug session.</div>}
+        {pane === 'ports' && (
+          store.livePreview
+            ? <div className="term-blank">{store.livePreview.title} · {store.livePreview.url}</div>
+            : <div className="term-blank">No forwarded ports.</div>
+        )}
+        {pane === 'output' && (
+          output
+            ? <pre className="term-output">{output}</pre>
+            : <div className="term-blank">No output.</div>
+        )}
+      </div>
+      {info?.fallback && <p className="term-note">设置中的目录不存在，已改用用户目录</p>}
     </div>
   )
 }

@@ -3,6 +3,7 @@ import { changelog, modelChoices, resources, shortcuts, type SettingsTab } from 
 import { ExtensionsSettings } from './Extensions'
 import { runtimeLabel, shortcutPlatformFromHost } from '../platform'
 import { Icon, type IconName } from '../icons'
+import { Logo } from './Logo'
 import { useStore } from '../store'
 import { Keys, Modal, Toggle } from '../ui'
 
@@ -463,7 +464,7 @@ function About() {
       <h2>关于 vecarbon</h2>
       <p className="lede">一个专注于将想法变成行动的 AI 工作空间。</p>
       <section className="panel about-hero">
-        <span className="mark"><Icon name="bolt" size={22} /></span>
+        <span className="mark"><Logo /></span>
         <div>
           <b style={{ fontSize: 18 }}>vecarbon harness</b>
           <p className="help">让想法，成为下一步。</p>

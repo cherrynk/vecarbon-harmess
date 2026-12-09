@@ -36,6 +36,7 @@
       "**/node_modules/node-pty/**"
     ],
     "win": {
+      "icon": "build/icon.png",
       "target": [
         {
           "target": "nsis",
@@ -52,6 +53,7 @@
       "artifactName": "vecarbon-harness-${version}-win-${arch}.${ext}"
     },
     "mac": {
+      "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",
       "target": [
         {

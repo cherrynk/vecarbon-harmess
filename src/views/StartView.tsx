@@ -1,4 +1,5 @@
 import { Icon } from '../icons'
+import { Logo } from './Logo'
 import { useStore } from '../store'
 import { ProjectSetup } from './ProjectSetup'
 
@@ -9,7 +10,7 @@ export function StartView() {
   return (
     <div className="start">
       <div className="start-card">
-        <span className="mark"><Icon name="bolt" size={20} /></span>
+        <span className="mark"><Logo /></span>
         <h2>打开项目</h2>
         <p className="lede">选择本机文件夹，或把仓库克隆下来。这个窗口会一直停在你选中的项目上。</p>
         <ProjectSetup />

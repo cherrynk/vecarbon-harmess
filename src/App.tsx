@@ -3,11 +3,12 @@ import type { Task } from './data'
 import { Icon } from './icons'
 import { StoreProvider, useStore } from './store'
 import { ChatDock } from './views/ChatDock'
+import { EmptyEditor } from './views/EmptyEditor'
 import { DockButtons } from './views/DockButtons'
+import { Logo } from './views/Logo'
 import { FileEditor } from './views/CodePane'
 import { TerminalPane } from './views/TerminalPane'
 import { Explorer } from './views/Explorer'
-import { Home } from './views/Home'
 import { ProjectView } from './views/ProjectView'
 import { Projects } from './views/Projects'
 import { Settings } from './views/Settings'
@@ -35,7 +36,8 @@ function Shell() {
   const start = store.route.name === 'start'
   const bare = splash || start
   const filePage = Boolean(store.editor) && (store.route.name === 'home' || store.route.name === 'projects')
-  const homeTerm = store.terminalOpen && !filePage && (store.route.name === 'home' || store.route.name === 'projects')
+  const workbench = filePage || (store.route.name === 'home' && !store.editor)
+  const homeTerm = store.terminalOpen && !workbench && store.route.name === 'projects'
 
   useEffect(() => extensionsApi.subscribe((event) => {
     if (event.t === 'message' && event.text) storeRef.current.notify(event.text)
@@ -79,6 +81,19 @@ function Shell() {
         store.setPreviewTab('files')
       } else if (meta && event.key === '3') {
         store.showTerminal()
+      } else if (meta && key === 'j' && !event.altKey) {
+        event.preventDefault()
+        store.toggleTerminal()
+      } else if (meta && event.shiftKey && key === 'l') {
+        event.preventDefault()
+        if (!store.chatOpen) store.toggleChat()
+        store.focusComposer()
+      } else if (meta && event.altKey && key === 'e') {
+        event.preventDefault()
+        store.toggleChatMax()
+      } else if (meta && event.altKey && key === 'a') {
+        event.preventDefault()
+        void store.chooseDirectory()
       } else if (event.key === 'Escape') {
         store.setSearchOpen(false)
         store.setWorkspacesOpen(false)
@@ -93,7 +108,7 @@ function Shell() {
     <div className="app">
       <header className="titlebar">
         <span className="lights" aria-hidden><i /><i /><i /></span>
-        <h1>vecarbon harness</h1>
+        <h1><Logo /> vecarbon harness</h1>
         <div className="no-drag title-actions">
           {!bare && <DockButtons />}
           <button className="btn" type="button" onClick={() => store.openStartWindow()}>
@@ -117,23 +132,24 @@ function Shell() {
       </header>
       <div className={bare ? 'body plain' : !store.sidebar ? 'body collapsed' : store.route.name === 'settings' ? 'body rail' : 'body'}>
         {!bare && store.sidebar && <Sidebar />}
-        <main className={`${filePage || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}${homeTerm ? ' with-term' : ''}`}>
-          {filePage ? (
-            <div className={store.chatOpen ? 'file-split' : 'file-split solo'}>
-              <div className="file-work">
-                <FileEditor />
-                {store.terminalOpen && (
-                  <div className="file-term">
-                    <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
-                  </div>
-                )}
+        <main className={`${workbench || store.route.name === 'task' || store.route.name === 'project' ? 'main clip' : 'main'}${homeTerm ? ' with-term' : ''}`}>
+          {workbench ? (
+            store.chatMax && store.chatOpen ? <ChatDock /> : (
+              <div className={store.chatOpen ? 'file-split' : 'file-split solo'}>
+                <div className="file-work">
+                  {store.editor ? <FileEditor /> : <EmptyEditor />}
+                  {store.terminalOpen && (
+                    <div className="file-term">
+                      <TerminalPane active cwd={store.terminalLaunch?.cwd || store.settings.workspaceDir} launch={store.terminalLaunch} onLaunchDone={store.finishTerminalLaunch} />
+                    </div>
+                  )}
+                </div>
+                {store.chatOpen && <ChatDock />}
               </div>
-              {store.chatOpen && <ChatDock />}
-            </div>
+            )
           ) : (
             <>
               {store.route.name === 'splash' && <Splash onDone={() => store.go({ name: 'home' })} />}
-              {store.route.name === 'home' && <Home />}
               {store.route.name === 'task' && <TaskView id={store.route.id} />}
               {store.route.name === 'project' && <ProjectView id={store.route.id} />}
               {store.route.name === 'projects' && <Projects />}
@@ -227,7 +243,7 @@ function TaskList() {
   return (
     <>
       <div className="brand">
-        <span className="mark"><Icon name="bolt" size={18} /></span>
+        <span className="mark"><Logo /></span>
         <span><strong>vecarbon</strong><small>HARNESS</small></span>
       </div>
       <button className="btn primary wide" type="button" onClick={() => store.setNewTaskOpen(true)}>

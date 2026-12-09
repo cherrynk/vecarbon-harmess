@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from '../icons'
+import { Logo } from './Logo'
 
 const steps = ['检查本地配置', '启动安全沙箱', '连接模型服务']
 
@@ -17,7 +18,7 @@ export function Splash({ onDone }: { onDone: () => void }) {
   return (
     <div className="splash">
       <div>
-        <div className="mark"><Icon name="bolt" size={26} /></div>
+        <div className="mark"><Logo /></div>
         <h2>vecarbon harness</h2>
         <p className="lead">让想法，成为下一步。</p>
         <div className="progress-label">

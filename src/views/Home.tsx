@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
+import { Logo } from './Logo'
 import { useStore } from '../store'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
@@ -33,7 +34,7 @@ export function Home() {
         <span className="muted grow" style={{ textAlign: 'right' }}>{store.workspace}</span>
       </header>
       <div className="hero">
-        <div className="mark"><Icon name="bolt" size={20} /></div>
+        <div className="mark"><Logo /></div>
         <h2>从一个想法开始。</h2>
         <p className="lead">编写代码、整理文档、探索数据，让 vecarbon 帮你完成下一步。</p>
         <form className="composer" onSubmit={(event) => { event.preventDefault(); submit() }}>
