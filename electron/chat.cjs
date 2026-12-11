@@ -14,6 +14,13 @@ function messageText(message) {
   return ''
 }
 
+let activeChat = null
+
+function cancelChat() {
+  if (!activeChat) return
+  activeChat.abort('stop')
+}
+
 async function completeChat(payload) {
   const model = String(payload?.model || '').trim()
   const url = chatUrl(payload?.base)
@@ -22,6 +29,9 @@ async function completeChat(payload) {
   const headers = { 'content-type': 'application/json' }
   const secret = String(payload?.secret || '').trim()
   if (secret) headers.authorization = `Bearer ${secret}`
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 90000)
+  activeChat = controller
   try {
     const body = { model, messages, temperature: 0.2, stream: false }
     const tools = Array.isArray(payload?.tools) ? payload.tools : []
@@ -33,8 +43,9 @@ async function completeChat(payload) {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(90000),
+      signal: controller.signal,
     })
+    if (controller.signal.reason === 'stop') return { ok: false, stopped: true }
     const raw = await response.text()
     if (!response.ok) {
       return { ok: false, error: `${model} 返回 ${response.status}。${raw.slice(0, 160)}` }
@@ -60,6 +71,7 @@ async function completeChat(payload) {
       reasoning: typeof message?.reasoning_content === 'string' ? message.reasoning_content : '',
     }
   } catch {
+    if (controller.signal.reason === 'stop') return { ok: false, stopped: true }
     const local = /127\.0\.0\.1:11434|localhost:11434/.test(url)
     return {
       ok: false,
@@ -67,6 +79,9 @@ async function completeChat(payload) {
         ? `没有连上 ${model}。先启动本机的 Ollama，并确认已经拉取这个模型。`
         : `没有连上 ${model}。检查接口地址和密钥后再试。`,
     }
+  } finally {
+    clearTimeout(timer)
+    if (activeChat === controller) activeChat = null
   }
 }
 
@@ -132,6 +147,7 @@ async function probeProvider(payload) {
 
 function registerChat(ipcMain) {
   ipcMain.handle('complete-chat', (_event, payload) => completeChat(payload))
+  ipcMain.handle('cancel-chat', () => cancelChat())
   ipcMain.handle('probe-provider', (_event, payload) => probeProvider(payload))
 }
 

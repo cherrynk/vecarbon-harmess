@@ -100,18 +100,23 @@ declare global {
       openStartWindow: () => Promise<boolean>
       createDirectory: (parent: string, name: string) => Promise<{ ok: boolean; path?: string; name?: string; error?: string }>
       cloneRepository: (url: string, parent: string) => Promise<{ ok: boolean; path?: string; name?: string; error?: string }>
+      installSkill: (url: string, token?: string) => Promise<{ ok: boolean; markdown?: string; dir?: string; name?: string; error?: string }>
+      installedSkills: () => Promise<Array<{ folder: string; markdown: string; dir: string }>>
       appRoot: () => Promise<string>
       listDirectory: (root: string, dir?: string) => Promise<ListResult>
       gitChanges: (root: string) => Promise<GitChangesResult>
       readFile: (root: string, file: string) => Promise<FileResult>
       writeFile: (root: string, file: string, content: string) => Promise<FileResult>
       fileAction: (body: { op: string; root: string; target: string; name?: string; dir?: string; mode?: string; browser?: boolean }) => Promise<{ ok: boolean; path?: string; error?: string }>
-      completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string | null; tool_call_id?: string; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }[]; tools?: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[] }) => Promise<{ ok: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }>
+      completeChat: (payload: { base: string; secret: string; model: string; messages: { role: string; content: string | null | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>; tool_call_id?: string; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }[]; tools?: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[] }) => Promise<{ ok: boolean; stopped?: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }>
+      cancelChat: () => Promise<void>
       probeProvider: (payload: { base: string; secret: string; local?: boolean }) => Promise<{ ok: boolean; ms?: number; models?: string[]; error?: string }>
       sessionMemory: (id: string, messages: { role: 'user' | 'assistant'; text: string }[], query?: string) => Promise<{ ok: boolean; memory?: string; hits?: number; compress?: { source: string; upto: number } | null; error?: string }>
       sessionAppend: (id: string, event: { t: 'user' | 'assistant' | 'summary'; text: string; file?: string; wrote?: boolean; upto?: number }) => Promise<{ ok: boolean; error?: string }>
       sessionBind: (dir: string, id: string, title?: string) => Promise<{ ok: boolean; error?: string }>
       sessionLatest: (dir: string) => Promise<{ ok: boolean; id?: string; title?: string; messages?: { role: 'user' | 'assistant'; text: string }[]; error?: string }>
+      saveShots: (id: string, images: string[]) => Promise<string[]>
+      readShot: (id: string, name: string) => Promise<string>
       extensionsList: () => Promise<ExtensionListResult>
       extensionsSearch: (query: string) => Promise<{ ok: boolean; results?: GalleryExtension[]; error?: string }>
       extensionsInstall: (publisher: string, name: string, workspace?: string) => Promise<ExtensionListResult>
@@ -143,6 +148,7 @@ declare global {
       readTerminalLog: (file: string, start: number, end: number) => Promise<{ ok: boolean; text?: string; error?: string }>
       clipboardWrite: (text: string) => Promise<void>
       clipboardRead: () => Promise<string>
+      clipboardReadImage: () => Promise<string>
       setTitleBarOverlay?: (payload: { color: string; symbolColor: string }) => Promise<void>
     }
   }

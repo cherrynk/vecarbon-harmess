@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
 import { Logo } from './Logo'
@@ -16,6 +16,7 @@ const starters = [
 export function Home() {
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
+  const [shots, setShots] = useState<string[]>([])
 
   useEffect(() => {
     const node = box.current
@@ -25,7 +26,9 @@ export function Home() {
     node.setSelectionRange(end, end)
   }, [store.composerFocus])
 
-  const submit = () => store.createTask(store.composer)
+  const submit = () => {
+    if (store.createTask(store.composer, shots)) setShots([])
+  }
 
   return (
     <div className="page">
@@ -42,6 +45,8 @@ export function Home() {
           <SkillField
             ref={box}
             value={store.composer}
+            shots={shots}
+            onShots={setShots}
             placeholder={modePlaceholder(store.settings.workMode)}
             onChange={store.setComposer}
             onSubmit={submit}

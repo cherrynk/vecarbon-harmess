@@ -85,14 +85,23 @@ function versionRank(name) {
 
 function shellEnv() {
   const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
+  if (process.platform === 'win32') {
+    let current = ''
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() !== 'path') continue
+      if (!current && env[key]) current = String(env[key])
+      delete env[key]
+    }
+    env.Path = current
+  }
   const bin = findNodeBin()
   if (!bin) return env
-  const current = env.Path || env.PATH || ''
+  const current = process.platform === 'win32' ? (env.Path || '') : (env.PATH || env.Path || '')
   const listed = current.split(path.delimiter).some((item) => item.toLowerCase() === bin.toLowerCase())
   if (listed) return env
   const next = `${bin}${path.delimiter}${current}`
-  env.Path = next
-  env.PATH = next
+  if (process.platform === 'win32') env.Path = next
+  else env.PATH = next
   return env
 }
 

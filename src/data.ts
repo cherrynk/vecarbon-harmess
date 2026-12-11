@@ -32,6 +32,7 @@ export const workModes: { id: WorkMode; label: string; hint: string }[] = [
 export type TaskMessage = {
   role: 'user' | 'assistant'
   text: string
+  images?: string[]
   plan?: string[]
   steps?: string[]
   built?: boolean
@@ -114,6 +115,7 @@ export type Settings = {
   mcpAutostart: boolean
   skillTab: 'on' | 'all' | 'local'
   skillQuery: string
+  githubToken: string
   allowLocalSkills: boolean
   shellPerm: string
   filePerm: string
@@ -143,6 +145,7 @@ export const defaultSettings: Settings = {
   mcpAutostart: true,
   skillTab: 'on',
   skillQuery: '',
+  githubToken: '',
   allowLocalSkills: true,
   shellPerm: '每次询问',
   filePerm: '仅工作区',

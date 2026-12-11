@@ -18,15 +18,17 @@ import {
   type Task,
   type WorkMode,
 } from './data'
-import { isDevLaunch, resolveInWorkspace, runAgent } from './agentLoop'
-import { devServerCommand, draftSkill, editableProjectFiles, matchedClasses, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectSearchTerms, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, scoreProjectFile, wantsNewSkill, wantsStyleEdit, workspaceHasApp } from './fileChange'
+import { commandGate, isDevLaunch, isPortProbe, resolveInWorkspace, runAgent } from './agentLoop'
+import { imageNote, isImageNote } from './chatImage'
+import { devServerCommand, draftSkill, editableProjectFiles, matchedClasses, missingStacks, newProjectFolder, npmMissing, preferredFramework, projectSearchTerms, projectStartCommand, rankProjectFiles, rankReviewFiles, requestedStacks, scoreProjectFile, skillInstallUrl, wantsNewSkill, wantsStyleEdit, workspaceHasApp } from './fileChange'
 import { citeLabel, expandTerminalCites, stripCites } from './terminalCite'
 import { findInProject, listProjectFiles, localFiles } from './localFiles'
 import { bundledSkills } from './skillCatalog'
-import { expandSkills, mergeSkillList, savedLocalSkills, workspaceSkills } from './skillFiles'
+import { expandSkills, mergeSkillList, savedLocalSkills, skillFromMarkdown, workspaceSkills } from './skillFiles'
 import { chooseProjectFile, createFilesWithModel, editProjectWithModel, editWithModel, repairWithModel, reviewWithModel, summarizeMemory } from './modelEdit'
 import { sessionAppend, sessionBind, sessionLatest, sessionMemory } from './sessionLog'
 import { shortcutPlatformFromHost } from './platform'
+import { Modal } from './ui'
 
 const SETTINGS_KEY = 'vecarbon-harmess-settings'
 const DATA_KEY = 'vecarbon-harmess-data'
@@ -86,8 +88,9 @@ type Store = {
   setWorkspace: (value: string) => void
   workspacesOpen: boolean
   setWorkspacesOpen: (open: boolean) => void
-  createTask: (prompt: string) => void
-  reply: (taskId: string, text: string) => void
+  createTask: (prompt: string, images?: string[]) => boolean
+  reply: (taskId: string, text: string, images?: string[]) => boolean
+  resend: (taskId: string, index: number) => Promise<boolean>
   setMode: (mode: WorkMode) => void
   cycleMode: () => void
   buildPlan: (taskId: string, index: number) => void
@@ -121,6 +124,9 @@ type Store = {
   projectChat: Task | null
   projectTasks: Task[]
   workspaceReady: boolean
+  commandAsk: { command: string; reason: string } | null
+  answerCommand: (ok: boolean) => void
+  stopChat: () => void
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -255,6 +261,42 @@ function waitForDevUrl(port: number, timeoutMs = 25000) {
   })
 }
 
+function powershellJoin(command: string) {
+  let out = ''
+  let quote = ''
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (quote) {
+      out += ch
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      out += '; '
+      i += 1
+      continue
+    }
+    if (ch === '&') {
+      const prev = out.trimEnd().slice(-1)
+      const next = command[i + 1] === ' ' ? command[i + 2] : command[i + 1]
+      const redirection = prev === '>'
+      const callOp = !prev || prev === ';' || next === '"' || next === "'"
+      if (!redirection && !callOp) {
+        out += '; '
+        if (command[i + 1] === ' ') i += 1
+        continue
+      }
+    }
+    out += ch
+  }
+  return out
+}
+
 function inDirectory(dir: string, command: string, windows: boolean) {
   if (!dir) return command
   if (windows) return `Set-Location -LiteralPath '${dir.replace(/'/g, "''")}'; ${command}`
@@ -339,6 +381,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [editorTick, setEditorTick] = useState(0)
   const [terminalLaunch, setTerminalLaunch] = useState<{ id: number; cwd: string; command: string; fresh?: boolean } | null>(null)
   const [livePreview, setLivePreview] = useState<{ url: string; title: string } | null>(null)
+  const [commandAsk, setCommandAsk] = useState<{ command: string; reason: string } | null>(null)
+  const commandWait = useRef<((ok: boolean) => void) | null>(null)
+  const chatStop = useRef(false)
   const [workspaceReady, setWorkspaceReady] = useState(false)
   const launched = useRef(false)
 
@@ -348,7 +393,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const payload: Persisted = {
-      tasks,
+      tasks: tasks.map((task) => ({
+        ...task,
+        messages: task.messages.map((message) => {
+          if (!message.images?.length) return message
+          const images = message.images.filter((item) => item && !item.startsWith('data:'))
+          return images.length ? { ...message, images } : { ...message, images: undefined }
+        }),
+      })),
       projects,
       providers,
       mcp,
@@ -520,8 +572,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const listed = preferred ? await localFiles.list(preferred) : { ok: false as const }
       const root = listed.ok && listed.root ? listed.root : await localFiles.appRoot()
       const extra = await workspaceSkills(root || '')
+      const installed = window.vecarbon?.installedSkills ? await window.vecarbon.installedSkills() : []
+      const fromDisk = installed.flatMap((item) => {
+        const skill = skillFromMarkdown(item.markdown, item.folder, item.dir)
+        return skill ? [skill] : []
+      })
       if (cancel) return
-      setSkills((current) => mergeSkillList([...bundledSkills(), ...extra], current, skillFlags.current))
+      setSkills((current) => mergeSkillList([...bundledSkills(), ...extra, ...fromDisk], current, skillFlags.current))
     }
     void load()
     return () => { cancel = true }
@@ -538,15 +595,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (next.name !== 'splash') sessionStorage.setItem('vecarbon-booted', '1')
   }
 
-  const createTask = (prompt: string) => {
+  const readyShots = (images?: string[]) => (images || []).filter((item) => item.startsWith('data:image/')).slice(0, 4)
+
+  const createTask = (prompt: string, images?: string[]) => {
+    const shots = readyShots(images)
     const text = prompt.trim()
-    if (!text) {
+    if (!text && !shots.length) {
       notify('先写下一句你想完成的事')
-      return
+      return false
     }
     const id = `t-${Date.now()}`
-    const titled = citeLabel(text)
-    const source = stripCites(text).trim() || text
+    const shown = text || imageNote(shots.length)
+    const titled = citeLabel(shown)
+    const source = stripCites(shown).trim() || shown
     const title = titled || (source.length > 18 ? `${source.slice(0, 18)}…` : source)
     const mode = settings.workMode
     const task: Task = {
@@ -556,9 +617,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       projectPath: settings.workspaceDir || undefined,
       createdAt: Date.now(),
       mode,
-      status: mode === 'ask' || mode === 'agent' ? 'done' : 'running',
+      status: 'running',
       messages: [
-        { role: 'user', text },
+        { role: 'user', text: shown, images: shots.length ? shots : undefined },
         { role: 'assistant', text: '正在交给模型处理。', steps: openingSteps() },
       ],
     }
@@ -567,7 +628,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setComposer('')
     setPreviewTab('files')
     go({ name: 'task', id })
-    void applyRequest(id, text, mode, [])
+    void applyRequest(id, shown, mode, shots)
+    rememberShots(id, shots)
+    return true
   }
 
   const resolveFile = async (hinted: string) => {
@@ -660,6 +723,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     .filter((message) => message.text !== '正在交给模型处理。' && message.text !== '正在处理。')
     .map((message) => ({ role: message.role, text: message.text }))
 
+  const chatHistory = (taskId: string) => (tasks.find((item) => item.id === taskId)?.messages ?? [])
+    .filter((message) => message.text !== '正在交给模型处理。' && message.text !== '正在处理。')
+    .map((message) => ({ role: message.role, text: message.text, images: message.images }))
+
   const rememberTurn = async (taskId: string, instruction: string, reply: string, file?: string, wrote?: boolean) => {
     await sessionAppend(taskId, { t: 'user', text: instruction })
     await sessionAppend(taskId, { t: 'assistant', text: reply, file, wrote })
@@ -668,12 +735,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (dir) void sessionBind(dir, taskId, title)
   }
 
-  const applyRequest = async (taskId: string, text: string, mode: WorkMode, _history: string[]) => {
+  const settleCommand = async (command: string, steps: string[]) => {
+    const gate = commandGate(command, settings.shellPerm, settings.confirmRisk)
+    if (gate.action === 'deny') {
+      steps.push(gate.reason)
+      return { ok: false, message: gate.reason }
+    }
+    if (gate.action === 'run') return { ok: true, message: '' }
+    steps.push(gate.reason === '终端执行' ? `等你确认是否执行：${command}` : `等你确认（${gate.reason}）：${command}`)
+    const ok = await new Promise<boolean>((resolve) => {
+      setCommandAsk({ command, reason: gate.reason })
+      commandWait.current = resolve
+    })
+    setCommandAsk(null)
+    commandWait.current = null
+    if (!ok) {
+      const message = '你拒绝了这条命令，没有执行。'
+      steps.push(message)
+      return { ok: false, message }
+    }
+    steps.push('已允许执行。')
+    return { ok: true, message: '' }
+  }
+
+  const applyRequest = async (taskId: string, text: string, mode: WorkMode, images: string[] = []) => {
     const steps = openingSteps()
     const rawPush = steps.push.bind(steps)
+    chatStop.current = false
+    setTaskStatus(taskId, 'running')
     steps.push = (...items: string[]) => {
       const count = rawPush(...items)
-      replaceAssistant(taskId, '正在处理。', steps.slice())
+      const latest = items.filter(Boolean).at(-1) || '正在处理。'
+      const live = /^(写入|读取|执行|检索|查看)/.test(latest) ? `正在${latest}` : latest
+      replaceAssistant(taskId, live, steps.slice())
       return count
     }
     let instruction = text
@@ -710,6 +804,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const memory = remembered.ok ? (remembered.memory || '') : ''
       if (remembered.hits) steps.push(`按这句话从日志里找回了 ${remembered.hits} 段较早的记录。`)
       else if (memory) steps.push('已带上这次任务最近的对话。')
+      if (images.length) steps.push(images.length > 1 ? `已带上贴的 ${images.length} 张图。` : '已带上贴的图。')
+      const remoteSkill = skillInstallUrl(instruction)
+      if (remoteSkill) {
+        reply = await installRemoteSkill(remoteSkill, mode, steps)
+        replaceAssistant(taskId, reply, steps)
+        return
+      }
       if (wantsNewSkill(instruction)) {
         reply = createRequestedSkill(instruction, mode, steps)
         replaceAssistant(taskId, reply, steps)
@@ -730,9 +831,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         openFile,
         instruction,
         memory,
-        history: priorTurns(taskId),
+        images,
+        history: chatHistory(taskId),
         skills: standing,
         onStep: (step) => { steps.push(step) },
+        shouldStop: () => chatStop.current,
         host: {
           listFiles: async (path) => {
             if (!root) return '还没有工作区。'
@@ -787,15 +890,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (!root) return '还没有工作区。'
             if (!window.vecarbon?.terminalWrite) return '当前窗口没有终端，命令没有执行。'
             if (isDevLaunch(command)) return startOpenedProject(command, steps, openFile)
+            if (isPortProbe(command)) return '这是在检查端口，没有启动服务。请直接执行启动命令：前端用 npm.cmd run dev，后端用项目自己的那一条。不要再查端口。'
+            const allowed = await settleCommand(command, steps)
+            if (!allowed.ok) return allowed.message
             const windows = window.vecarbon.platform === 'win32'
+            const logical = windows ? powershellJoin(command) : command
             const marked = windows
-              ? `${command}; Write-Output "VECARBON_EXIT:$LASTEXITCODE"`
+              ? `${logical}; Write-Output "VECARBON_EXIT:$LASTEXITCODE"`
               : `${command}; echo VECARBON_EXIT:$?`
             const prepared = await commandWithNode(inDirectory(root, marked, windows))
-            const ready = waitForMarker()
+            const waitMs = 90000
+            const ready = waitForMarker(waitMs)
             setTerminalOpen(true)
             setTerminalLaunch({ id: Date.now(), cwd: root, command: prepared })
-            return await ready || '命令已发到终端，还没有看到结束。'
+            const started = Date.now()
+            const shown = command.replace(/\s+/g, ' ').trim()
+            const short = shown.length > 72 ? `${shown.slice(0, 72)}…` : shown
+            let ticking = true
+            const paint = () => {
+              if (!ticking) return
+              const elapsed = Math.max(0, Math.round((Date.now() - started) / 1000))
+              const left = Math.max(0, Math.round(waitMs / 1000) - elapsed)
+              replaceAssistant(taskId, `正在执行 ${short}（已 ${elapsed} 秒，最多再等 ${left} 秒）`, steps.slice())
+            }
+            paint()
+            const tick = window.setInterval(paint, 1000)
+            try {
+              return await ready || '命令已发到终端，还没有看到结束。'
+            } finally {
+              ticking = false
+              window.clearInterval(tick)
+            }
           },
         },
       })
@@ -805,8 +930,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       steps.push('处理中断了，文件没有改。')
       replaceAssistant(taskId, reply, steps)
     } finally {
+      setTaskStatus(taskId, 'done')
       await rememberTurn(taskId, instruction, reply, fileName, wrote)
     }
+  }
+
+  const stopChat = () => {
+    chatStop.current = true
+    void window.vecarbon?.cancelChat?.()
+    const wait = commandWait.current
+    if (!wait) return
+    commandWait.current = null
+    setCommandAsk(null)
+    wait(false)
+  }
+
+  const setTaskStatus = (taskId: string, status: 'running' | 'done') => {
+    setTasks((current) => current.map((task) => task.id === taskId ? { ...task, status } : task))
   }
 
   const joinProjectPath = (root: string, rel: string) => {
@@ -903,9 +1043,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const shown = projectStartCommand(scripts, '', windows) || (windows ? 'npm.cmd run dev' : 'npm run dev')
       const port = await reserveDevPort()
       const dev = devServerCommand(shown, scripts[shown.match(/run ([\w:-]+)/i)?.[1] || ''] || scripts.dev || '', port, windows)
-      const command = await commandWithNode(inDirectory(created.path, windows
+      const launchBody = windows
         ? `npm.cmd install; if ($LASTEXITCODE -eq 0) { ${dev} }`
-        : `npm install && ${dev}`, windows))
+        : `npm install && ${dev}`
+      const allowed = await settleCommand(launchBody, steps)
+      if (!allowed.ok) return `文件夹已建好，启动没有执行。${allowed.message}`
+      const command = await commandWithNode(inDirectory(created.path, launchBody, windows))
       const ready = waitForDevUrl(port, 120000)
       setTerminalOpen(true)
       setTerminalLaunch({ id: Date.now(), cwd: created.path, command, fresh: true })
@@ -978,14 +1121,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       steps.push('报错是找不到 npm，改为在项目目录重新安装并启动。')
     }
     if (!command) return { reply: outcome.reply, fileName, wrote }
-    const prepared = await commandWithNode(command)
-    if (prepared !== command) steps.push('这次命令会带上本机的 Node 目录。')
-    else if (/npm|node/i.test(command)) steps.push('没有在常见位置找到 Node，命令仍按原样执行。')
-    command = prepared
     if (!window.vecarbon?.terminalWrite) {
       steps.push('当前窗口没有终端。')
       return { reply: `${outcome.reply} 要在桌面应用的终端里执行。`, fileName, wrote }
     }
+    const allowed = await settleCommand(command, steps)
+    if (!allowed.ok) return { reply: `${outcome.reply} ${allowed.message}`, fileName, wrote }
+    const prepared = await commandWithNode(command)
+    if (prepared !== command) steps.push('这次命令会带上本机的 Node 目录。')
+    else if (/npm|node/i.test(command)) steps.push('没有在常见位置找到 Node，命令仍按原样执行。')
+    command = prepared
     setTerminalOpen(true)
     setTerminalLaunch({ id: Date.now(), cwd, command })
     steps.push('已把修复命令发到终端。')
@@ -1053,6 +1198,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const body = chosen.needsInstall
       ? (windows ? `npm.cmd install; if ($LASTEXITCODE -eq 0) { ${launched} }` : `npm install && ${launched}`)
       : launched
+    const allowed = await settleCommand(body, steps)
+    if (!allowed.ok) return `没有启动 ${chosen.folder}。${allowed.message}`
     const command = await commandWithNode(inDirectory(chosen.dir, body, windows))
     if (chosen.needsInstall) steps.push('依赖还没装，先执行 npm install，再启动服务。')
     steps.push(`新开一个终端，在 ${chosen.folder} 执行 ${chosen.shown}，端口 ${port}。`)
@@ -1197,24 +1344,61 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }))
   }
 
-  const reply = (taskId: string, text: string) => {
+  const reply = (taskId: string, text: string, images?: string[]) => {
+    const shots = readyShots(images)
     const trimmed = text.trim()
-    if (!trimmed) return
+    if (!trimmed && !shots.length) return false
+    const shown = trimmed || imageNote(shots.length)
     const mode = settings.workMode
     setTasks((current) => current.map((task) => task.id === taskId
       ? {
           ...task,
           messages: [
             ...task.messages,
-            { role: 'user', text: trimmed },
-            { role: 'assistant', text: '正在交给模型处理。', steps: openingSteps() },
+            { role: 'user' as const, text: shown, images: shots.length ? shots : undefined },
+            { role: 'assistant' as const, text: '正在交给模型处理。', steps: openingSteps() },
           ],
         }
       : task))
     setComposer('')
     setPreviewTab('files')
-    const history = tasks.find((item) => item.id === taskId)?.messages.filter((message) => message.role === 'user').map((message) => message.text) ?? []
-    void applyRequest(taskId, trimmed, mode, history)
+    void applyRequest(taskId, shown, mode, shots)
+    rememberShots(taskId, shots)
+    return true
+  }
+
+  const rememberShots = (taskId: string, shots: string[]) => {
+    if (!shots.length || !window.vecarbon?.saveShots) return
+    void window.vecarbon.saveShots(taskId, shots).then((names) => {
+      if (!names?.length) return
+      setTasks((current) => current.map((task) => {
+        if (task.id !== taskId) return task
+        const messages = task.messages.slice()
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const message = messages[index]
+          if (message.role !== 'user' || !message.images?.some((item) => item.startsWith('data:'))) continue
+          messages[index] = { ...message, images: names }
+          break
+        }
+        return { ...task, messages }
+      }))
+    })
+  }
+
+  const resend = async (taskId: string, index: number) => {
+    const task = tasks.find((item) => item.id === taskId)
+    const message = task?.messages[index]
+    if (!task || task.status === 'running' || !message || message.role !== 'user') return false
+    const images: string[] = []
+    for (const item of message.images || []) {
+      if (item.startsWith('data:image/')) images.push(item)
+      else if (window.vecarbon?.readShot) {
+        const url = await window.vecarbon.readShot(taskId, item)
+        if (url.startsWith('data:image/')) images.push(url)
+      }
+    }
+    const text = images.length && isImageNote(message.text) ? '' : message.text
+    return reply(taskId, text, images)
   }
 
   const setMode = (workMode: WorkMode) => patch({ workMode })
@@ -1418,6 +1602,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }))
   }
 
+  const installRemoteSkill = async (url: string, mode: WorkMode, steps: string[]) => {
+    steps.push('这句话是要从 GitHub 安装技能，不改当前打开的项目。')
+    if (mode !== 'agent') {
+      steps.push('当前模式不写入技能。')
+      return '当前模式只说明。换成 Agent 后再发一次，就会把这个技能装进技能页。'
+    }
+    if (!window.vecarbon?.installSkill) {
+      return '当前窗口不能下载技能。用桌面版 vecarbon 再装一次。'
+    }
+    const token = settings.githubToken.trim()
+    steps.push(token ? '正在用已保存的 GitHub 令牌下载。' : '正在从 GitHub 取技能文件。')
+    const result = await window.vecarbon.installSkill(url, token)
+    if (!result.ok || !result.markdown || !result.dir) {
+      const reason = result.error || '这个仓库没有装上。'
+      steps.push(reason)
+      return reason
+    }
+    const parsed = skillFromMarkdown(result.markdown, result.name || 'skill', result.dir)
+    if (!parsed) return 'SKILL.md 里没有可用的说明，没有装上。'
+    skillFlags.current.set(parsed.id, true)
+    setSkills((list) => {
+      const rest = list.filter((skill) => skill.id !== parsed.id && skill.handle !== parsed.handle)
+      return [...rest, parsed]
+    })
+    notify('技能已导入，对话里输入 @ 就能用')
+    patch({ skillTab: 'on' })
+    go({ name: 'settings', tab: 'skills' })
+    steps.push(`已安装「${parsed.name}」，并打开技能页。`)
+    return `已把「${parsed.name}」装进技能页。对话里输入 @${parsed.handle} 就会按这个技能处理。`
+  }
+
   const createRequestedSkill = (instruction: string, mode: WorkMode, steps: string[]) => {
     steps.push('这句话是要新增技能，加到设置里的技能页，不改当前打开的项目文件。')
     if (mode !== 'agent') {
@@ -1546,6 +1761,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setWorkspacesOpen,
     createTask,
     reply,
+    resend,
     setMode,
     cycleMode,
     buildPlan,
@@ -1611,9 +1827,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setTerminalOpen(true)
       setTerminalLaunch({ id: Date.now(), cwd, command: '' })
     },
+    commandAsk,
+    stopChat,
+    answerCommand: (ok: boolean) => {
+      const wait = commandWait.current
+      commandWait.current = null
+      setCommandAsk(null)
+      wait?.(ok)
+    },
   }
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      {commandAsk && (
+        <Modal title="确认执行" onClose={() => value.answerCommand(false)}>
+          <p className="lede" style={{ marginTop: 0 }}>
+            {commandAsk.reason === '终端执行'
+              ? '终端执行设为每次询问。要执行这条命令吗？'
+              : `这会${commandAsk.reason}。要继续吗？`}
+          </p>
+          <pre className="confirm-command">{commandAsk.command}</pre>
+          <div className="actions">
+            <button className="btn" type="button" onClick={() => value.answerCommand(false)}>拒绝</button>
+            <button className="btn primary" type="button" onClick={() => value.answerCommand(true)}>允许</button>
+          </div>
+        </Modal>
+      )}
+    </Ctx.Provider>
+  )
 }
 
 export function useStore() {

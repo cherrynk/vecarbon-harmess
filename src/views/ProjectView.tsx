@@ -14,12 +14,14 @@ export function ProjectView({ id }: { id: string }) {
   const store = useStore()
   const project = store.projects.find((item) => item.id === id)
   const [draft, setDraft] = useState('')
+  const [shots, setShots] = useState<string[]>([])
   const [chatWidth, setChatWidth] = useState<number | null>(null)
   if (!project) return <div className="empty-pane">这个项目已经不在列表里。</div>
 
   const send = () => {
-    store.createTask(draft)
+    if (!store.createTask(draft, shots)) return
     setDraft('')
+    setShots([])
   }
 
   return (
@@ -41,6 +43,8 @@ export function ProjectView({ id }: { id: string }) {
         <form className="composer dock" onSubmit={(event) => { event.preventDefault(); send() }}>
           <SkillField
             value={draft}
+            shots={shots}
+            onShots={setShots}
             placeholder={modePlaceholder(store.settings.workMode, true)}
             onChange={setDraft}
             onSubmit={send}

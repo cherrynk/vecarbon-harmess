@@ -5,7 +5,7 @@ import { Icon } from '../icons'
 import { Logo } from './Logo'
 import { StoreProvider, useStore } from '../store'
 import { ModePicker } from './ModePicker'
-import { CiteText } from './CiteText'
+import { UserBubble } from './UserBubble'
 import { SkillField } from './SkillField'
 
 export function EmbedApp() {
@@ -71,7 +71,10 @@ function EmbedShell() {
 function EmbedHome() {
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
-  const submit = () => store.createTask(store.composer)
+  const [shots, setShots] = useState<string[]>([])
+  const submit = () => {
+    if (store.createTask(store.composer, shots)) setShots([])
+  }
 
   return (
     <div className="embed-home">
@@ -80,6 +83,8 @@ function EmbedHome() {
         <SkillField
           ref={box}
           value={store.composer}
+          shots={shots}
+          onShots={setShots}
           placeholder={modePlaceholder(store.settings.workMode, true)}
           onChange={store.setComposer}
           onSubmit={submit}
@@ -117,11 +122,13 @@ function EmbedTask({ id }: { id: string }) {
   const store = useStore()
   const task = store.tasks.find((item) => item.id === id)
   const [draft, setDraft] = useState('')
+  const [shots, setShots] = useState<string[]>([])
   if (!task) return null
 
   const send = () => {
-    store.reply(task.id, draft)
+    if (!store.reply(task.id, draft, shots)) return
     setDraft('')
+    setShots([])
   }
 
   return (
@@ -135,7 +142,15 @@ function EmbedTask({ id }: { id: string }) {
         {task.messages.map((message, index) => (
           <div key={index} className={`simple ${message.role}`}>
             {message.role === 'user'
-              ? <div className="bubble"><CiteText text={message.text} /></div>
+              ? (
+                <UserBubble
+                  text={message.text}
+                  images={message.images}
+                  taskId={task.id}
+                  canResend={task.status !== 'running'}
+                  onResend={() => { void store.resend(task.id, index) }}
+                />
+              )
               : (
                 <>
                   {message.steps && message.steps.length > 0 && (
@@ -166,13 +181,17 @@ function EmbedTask({ id }: { id: string }) {
       <form className="composer dock" onSubmit={(event) => { event.preventDefault(); send() }}>
         <SkillField
           value={draft}
+          shots={shots}
+          onShots={setShots}
           placeholder={modePlaceholder(store.settings.workMode, true)}
           onChange={setDraft}
           onSubmit={send}
         />
         <div className="composer-bar">
           <ModePicker />
-          <button className="send" type="submit" aria-label="发送"><Icon name="up" size={16} /></button>
+          {task.status === 'running'
+            ? <button className="send stop" type="button" aria-label="停止" onClick={() => store.stopChat()}><Icon name="stop" size={12} /></button>
+            : <button className="send" type="submit" aria-label="发送"><Icon name="up" size={16} /></button>}
         </div>
       </form>
     </div>

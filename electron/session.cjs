@@ -274,11 +274,43 @@ function latestProjectSession(dir) {
   }
 }
 
+function shotsDir(id) {
+  const file = sessionFile(id)
+  if (!file) return ''
+  return path.join(sessionsDir(), 'images', path.basename(file, '.jsonl'))
+}
+
+function saveShots(id, images) {
+  const dir = shotsDir(id)
+  if (!dir || !Array.isArray(images)) return []
+  fs.mkdirSync(dir, { recursive: true })
+  const saved = []
+  for (const image of images) {
+    const match = /^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(image || ''))
+    if (!match || match[1].length > 2_800_000) continue
+    const name = `${Date.now()}-${saved.length}.jpg`
+    fs.writeFileSync(path.join(dir, name), Buffer.from(match[1], 'base64'))
+    saved.push(name)
+  }
+  return saved
+}
+
+function readShot(id, name) {
+  const dir = shotsDir(id)
+  const safe = path.basename(String(name || ''))
+  if (!dir || !safe || !/^[\w.-]+$/.test(safe)) return ''
+  const file = path.join(dir, safe)
+  if (!fs.existsSync(file)) return ''
+  return `data:image/jpeg;base64,${fs.readFileSync(file).toString('base64')}`
+}
+
 function registerSession(ipcMain) {
   ipcMain.handle('session-memory', (_event, id, messages) => sessionMemory(id, messages))
   ipcMain.handle('session-append', (_event, id, event) => appendSession(id, event))
   ipcMain.handle('session-bind', (_event, dir, id, title) => bindProjectSession(dir, id, title))
   ipcMain.handle('session-latest', (_event, dir) => latestProjectSession(dir))
+  ipcMain.handle('session-save-shots', (_event, id, images) => saveShots(id, images))
+  ipcMain.handle('session-read-shot', (_event, id, name) => readShot(id, name))
 }
 
 module.exports = { appendSession, bindProjectSession, compressionPlan, latestProjectSession, projectSession, readEvents, registerSession, seedSession, sessionMemory }

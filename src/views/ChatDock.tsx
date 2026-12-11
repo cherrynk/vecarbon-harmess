@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { modePlaceholder } from '../data'
 import { Icon } from '../icons'
 import { useStore } from '../store'
-import { CiteText } from './CiteText'
+import { UserBubble } from './UserBubble'
 import { ModePicker } from './ModePicker'
 import { ModelPicker } from './ModelPicker'
 import { PaneResize } from './PaneResize'
@@ -12,7 +12,9 @@ export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
   const thread = useRef<HTMLDivElement>(null)
+  const [shots, setShots] = useState<string[]>([])
   const task = store.projectChat
+  const tail = task?.messages.at(-1)
 
   useEffect(() => {
     if (store.composerFocus) box.current?.focus()
@@ -21,11 +23,11 @@ export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
   useEffect(() => {
     const node = thread.current
     if (node) node.scrollTop = node.scrollHeight
-  }, [task?.id, task?.messages.length])
+  }, [task?.id, task?.messages.length, tail?.text, tail?.steps?.length])
 
   const submit = () => {
-    if (task) store.reply(task.id, store.composer)
-    else store.createTask(store.composer)
+    const sent = task ? store.reply(task.id, store.composer, shots) : store.createTask(store.composer, shots)
+    if (sent) setShots([])
   }
 
   return (
@@ -38,7 +40,15 @@ export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
         {task ? task.messages.map((message, index) => (
           <div key={index} className={`simple ${message.role}`}>
             {message.role === 'user'
-              ? <div className="bubble"><CiteText text={message.text} /></div>
+              ? (
+                <UserBubble
+                  text={message.text}
+                  images={message.images}
+                  taskId={task.id}
+                  canResend={task.status !== 'running'}
+                  onResend={() => { void store.resend(task.id, index) }}
+                />
+              )
               : (
                 <>
                   {message.steps && message.steps.length > 0 && (
@@ -59,6 +69,8 @@ export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
         <SkillField
           ref={box}
           value={store.composer}
+          shots={shots}
+          onShots={setShots}
           placeholder={modePlaceholder(store.settings.workMode, true)}
           onChange={store.setComposer}
           onSubmit={submit}
@@ -66,7 +78,9 @@ export function ChatDock({ onResize }: { onResize?: (width: number) => void }) {
         <div className="composer-bar">
           <ModePicker />
           <ModelPicker />
-          <button className="send" type="submit" aria-label="发送"><Icon name="up" /></button>
+          {task?.status === 'running'
+            ? <button className="send stop" type="button" aria-label="停止" onClick={() => store.stopChat()}><Icon name="stop" size={12} /></button>
+            : <button className="send" type="submit" aria-label="发送"><Icon name="up" /></button>}
         </div>
       </form>
       <p className="disclaimer">AI 生成的内容仅供参考，敏感执行仍需你确认。</p>

@@ -8,7 +8,8 @@ function field(block: string) {
   for (const line of block.split(/\r?\n/)) {
     const index = line.indexOf(':')
     if (index <= 0) continue
-    meta[line.slice(0, index).trim()] = line.slice(index + 1).trim()
+    const raw = line.slice(index + 1).trim()
+    meta[line.slice(0, index).trim()] = raw.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1')
   }
   return meta
 }
@@ -92,6 +93,26 @@ export function mentionAt(value: string, cursor: number) {
   const match = before.match(/(^|[\s])@([^\s@]*)$/)
   if (!match) return null
   return { start: before.length - match[2].length - 1, query: match[2] }
+}
+
+export function installedSkillId(name: string) {
+  const clean = name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return `installed-${clean || 'skill'}`
+}
+
+export function skillFromMarkdown(markdown: string, folder: string, dir: string) {
+  const parsed = parseSkillMarkdown(markdown, folder, 'local')
+  if (!parsed) return null
+  const id = installedSkillId(parsed.handle || folder)
+  return {
+    ...parsed,
+    id,
+    tags: parsed.tags || 'GitHub',
+    on: true,
+    local: true,
+    source: 'local' as const,
+    body: `${parsed.body.trim()}\n\n本机技能目录：${dir}\n检索时用绝对路径运行这个目录里的 scripts/search.py，不要在项目目录里找这份脚本。`,
+  }
 }
 
 export function savedLocalSkills(saved: Array<Partial<Skill>> | undefined) {

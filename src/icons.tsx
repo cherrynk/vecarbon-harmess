@@ -5,7 +5,7 @@ export type IconName =
   | 'bolt' | 'shield' | 'up' | 'chevron' | 'right' | 'more' | 'file' | 'terminal'
   | 'preview' | 'globe' | 'box' | 'refresh' | 'trash' | 'copy' | 'external'
   | 'lock' | 'code' | 'chart' | 'plug' | 'book' | 'beaker' | 'eye' | 'x'
-  | 'panel' | 'star'
+  | 'panel' | 'star' | 'stop'
 
 const common = {
   fill: 'none',
@@ -48,6 +48,7 @@ const paths: Record<IconName, ReactNode> = {
   x: <path d="M6 6l12 12M18 6L6 18" />,
   panel: <><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M9 5v14" /></>,
   star: <path d="M12 3.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4L7.5 17.6l.9-5L4.8 9.1l5-.7L12 3.8z" />,
+  stop: <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />,
 }
 
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {

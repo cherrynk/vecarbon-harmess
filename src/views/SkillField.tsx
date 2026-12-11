@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef, useState } from 'react'
+import { imageFiles, MAX_SHOTS, shrinkShot } from '../chatImage'
 import { mentionAt, skillMatches } from '../skillFiles'
 import { useStore } from '../store'
 import { extractCites, joinDraft, mightFoldPaste, resolveTerminalCite, stripCites } from '../terminalCite'
@@ -7,11 +8,13 @@ import { Icon } from '../icons'
 type Props = {
   value: string
   placeholder: string
+  shots?: string[]
+  onShots?: (shots: string[]) => void
   onChange: (value: string) => void
   onSubmit: () => void
 }
 
-export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillField({ value, placeholder, onChange, onSubmit }, ref) {
+export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillField({ value, placeholder, shots = [], onShots, onChange, onSubmit }, ref) {
   const store = useStore()
   const box = useRef<HTMLTextAreaElement>(null)
   const valueRef = useRef(value)
@@ -69,6 +72,41 @@ export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillF
     onChange(joinDraft(cites.filter((item) => item !== token), prose))
   }
 
+  const keepShots = (next: string[]) => {
+    const room = next.filter((item) => item.startsWith('data:image/')).slice(0, MAX_SHOTS)
+    if (next.length > MAX_SHOTS) store.notify('一次最多贴 4 张图')
+    onShots?.(room)
+  }
+
+  const addFiles = (files: File[]) => {
+    if (!onShots || !files.length) return
+    const room = MAX_SHOTS - shots.length
+    if (room <= 0) {
+      store.notify('一次最多贴 4 张图')
+      return
+    }
+    if (files.length > room) store.notify('一次最多贴 4 张图')
+    void Promise.all(files.slice(0, room).map((file) => shrinkShot(file).catch(() => ''))).then((urls) => {
+      const ready = urls.filter(Boolean)
+      if (!ready.length) {
+        store.notify('这张图没有贴上')
+        return
+      }
+      keepShots([...shots, ...ready])
+    })
+  }
+
+  const addClipboardImage = () => {
+    if (!onShots || !window.vecarbon?.clipboardReadImage) return
+    if (shots.length >= MAX_SHOTS) {
+      store.notify('一次最多贴 4 张图')
+      return
+    }
+    void window.vecarbon.clipboardReadImage().then((url) => {
+      if (url.startsWith('data:image/')) keepShots([...shots, url])
+    })
+  }
+
   return (
     <>
       {open && (
@@ -100,14 +138,44 @@ export const SkillField = forwardRef<HTMLTextAreaElement, Props>(function SkillF
           ))}
         </div>
       )}
+      {shots.length > 0 && (
+        <div className="shot-row">
+          {shots.map((src, index) => (
+            <span key={index} className="shot-card">
+              <img src={src} alt="" />
+              <button type="button" aria-label="移除这张图" onClick={() => onShots?.(shots.filter((_, item) => item !== index))}><Icon name="x" size={10} /></button>
+            </span>
+          ))}
+        </div>
+      )}
       <textarea
         ref={setBox}
         value={prose}
         placeholder={placeholder}
         onChange={(event) => { onChange(joinDraft(extractCites(valueRef.current), event.target.value)); rememberCursor(event.target.selectionStart) }}
+        onDragOver={(event) => {
+          if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
+        }}
+        onDrop={(event) => {
+          const files = imageFiles(event.dataTransfer)
+          if (!files.length) return
+          event.preventDefault()
+          addFiles(files)
+        }}
         onPaste={(event) => {
+          const files = imageFiles(event.clipboardData)
+          if (files.length) {
+            event.preventDefault()
+            addFiles(files)
+            return
+          }
           const text = event.clipboardData.getData('text/plain')
-          if (!text || !mightFoldPaste(text)) return
+          if (!text) {
+            event.preventDefault()
+            addClipboardImage()
+            return
+          }
+          if (!mightFoldPaste(text)) return
           event.preventDefault()
           const node = box.current
           const proseNow = stripCites(valueRef.current)

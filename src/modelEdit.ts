@@ -10,9 +10,13 @@ export type ModelResult = {
   error?: string
 }
 
+export type ChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export type ChatMessage = {
   role: string
-  content: string | null
+  content: string | ChatPart[] | null
   tool_call_id?: string
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[]
 }
@@ -133,7 +137,7 @@ async function complete(payload: ChatPayload) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    return await response.json() as { ok: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }
+    return await response.json() as { ok: boolean; stopped?: boolean; text?: string; reasoning?: string; toolCalls?: { id: string; name: string; arguments: string }[]; error?: string }
   }
   if (window.vecarbon?.completeChat) return window.vecarbon.completeChat(payload)
   return { ok: false, error: '当前窗口还不能调用模型。' }

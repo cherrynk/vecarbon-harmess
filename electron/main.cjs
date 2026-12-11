@@ -104,6 +104,22 @@ ipcMain.handle('clipboard:write', (_event, text) => {
 
 ipcMain.handle('clipboard:read', () => clipboard.readText())
 
+ipcMain.handle('clipboard:read-image', () => {
+  const image = clipboard.readImage()
+  if (!image || image.isEmpty()) return ''
+  const size = image.getSize()
+  const edge = Math.max(size.width, size.height)
+  const max = 1680
+  const scaled = edge > max
+    ? image.resize({
+      width: Math.max(1, Math.round(size.width * max / edge)),
+      height: Math.max(1, Math.round(size.height * max / edge)),
+      quality: 'good',
+    })
+    : image
+  return `data:image/jpeg;base64,${scaled.toJPEG(86).toString('base64')}`
+})
+
 ipcMain.handle('pick-directory', async () => {
   const win = BrowserWindow.getFocusedWindow() ?? undefined
   const result = await dialog.showOpenDialog(win, {

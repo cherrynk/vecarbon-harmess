@@ -183,6 +183,12 @@ export function wantsNewSkill(text: string) {
   return /(?:增加|添加|新建|导入).{0,16}(?:skill|技能)/i.test(text)
 }
 
+export function skillInstallUrl(text: string) {
+  if (!/(?:安装|添加|导入|增加|新建).{0,24}(?:skill|技能)|(?:skill|技能).{0,16}(?:安装|导入)/i.test(text)) return ''
+  const match = text.match(/https?:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i)
+  return match ? match[0].replace(/\.git$/, '') : ''
+}
+
 export function draftSkill(text: string) {
   const react = /react/i.test(text)
   const frontend = /前端|frontend/i.test(text)

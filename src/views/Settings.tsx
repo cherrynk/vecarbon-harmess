@@ -281,6 +281,14 @@ function Skills() {
         <div><h2>技能与工具</h2><p className="lede">启用后，在对话里输入 @ 选择技能。选中的做法会和这句话一起发给模型。</p></div>
         <button className="btn primary" type="button" onClick={() => setAdding(true)}><Icon name="plus" size={14} /> 导入技能</button>
       </div>
+      <section className="panel">
+        <div className="set-row">
+          <div><b>GitHub 令牌</b><p>安装 GitHub 上的技能时带上你的账号。公开仓库用 Contents 只读令牌即可，填上后每小时可下载 5000 次。</p></div>
+        </div>
+        <label className="field">个人访问令牌
+          <input type="password" autoComplete="off" spellCheck={false} value={store.settings.githubToken} placeholder="github_pat_ 或 ghp_ 开头" onChange={(event) => store.patch({ githubToken: event.target.value })} />
+        </label>
+      </section>
       <div className="skill-toolbar">
         <div className="tabs">
           <button type="button" className={store.settings.skillTab === 'on' ? 'on' : ''} onClick={() => store.patch({ skillTab: 'on' })}>已启用 {enabled}</button>
